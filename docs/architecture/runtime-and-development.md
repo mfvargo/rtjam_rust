@@ -1,0 +1,124 @@
+# Runtime and development
+
+## Purpose and scope
+
+Map executable entrypoints, build/configuration ownership, Pi service launch,
+and the existing validation surfaces. Audio behavior, network contracts, and
+hardware registers belong to their area specs. This is a code-inspected
+scaffold, not a verified installation recipe or green build report.
+
+## Architecture and ownership
+
+This is one Cargo package, not a workspace of services. The library exposes
+common, sound, server, hardware, and utility modules. Runnable programs are
+Cargo examples: `rtjam_sound` and `rtjam_broadcast` are the product entrypoints;
+the other examples exercise hardware, WebSocket transport, or recording export.
+Module declaration files expose modules; they do not own the runtime behavior.
+
+The manifest includes ALSA, JACK, OpenSSL, and Raspberry Pi dependencies without
+per-target feature gates. `pedal-board` is a Git dependency on its `master`
+branch, not an in-tree effects implementation. Native prerequisites and actual
+supported platforms need validation before treating README portability claims
+as guarantees.
+
+## Important flows and contracts
+
+### Build and launch
+
+- `build.rs` uses `vergen`; `utils::get_git_hash` reads `VERGEN_GIT_SHA`.
+- `make all` builds release examples, generates Rustdoc without dependency
+  docs, and writes a version file. It is not just a two-binary build.
+- The sound CLI selects ALSA with `-a`/`--alsa`; otherwise it selects JACK.
+  Input/output device arguments are passed to the client, and `--version`
+  prints the build hash. The broadcast CLI prints the hash for any extra arg.
+- Both product entrypoints initialize `env_logger`. Startup then enters client
+  or server orchestration and requires rtjam-nation registration.
+
+### Configuration
+
+Both orchestrators load `settings.json` relative to the process working
+directory. Defaults are supplied by the caller, not centrally by `Config`.
+The sound defaults cover API/WebSocket URLs and `no_loopback`; server defaults
+also include port `7891`, WAN IP, and `room_mode` (`mix` enables mixing).
+
+`Config` validates the filename; missing/unreadable files use defaults with a
+warning, and malformed JSON logs a warning. Typed lookup precedence is file
+value, explicit getter default, then constructor defaults. A missing typed
+value after those choices returns `MissingConfigError`. Do not promise strict
+startup rejection of every invalid file based on old function comments.
+
+### Deployment boundary
+
+The Pi services set `/home/pi/rtjam` as the working directory and restart the
+launch scripts. `jackrun.bash` handles download/version checks, reads
+`soundin.cfg`/`soundout.cfg`, and currently starts the sound binary with ALSA.
+Changing device files is not a live backend reconfiguration. Installation,
+binary downloads, service changes, and `make deploy` have external side effects;
+do not run them for documentation validation.
+
+## Change guidance
+
+- Put CLI changes in the relevant example, orchestration defaults in the
+  client/server caller, and generic configuration semantics in `Config`.
+- Preserve the distinction between CLI device defaults and launch-script device
+  selection. Names alone do not establish which audio backend is running.
+- Use the [hardware spec](hardware-control.md) for overlay work and the
+  [control-plane spec](control-plane.md) for registration or administrative commands.
+- `make debug` names `r2_2_wave`, while the checked-in example is `rt_2_wave`.
+  Record this mismatch; this documentation pass does not fix build targets.
+
+## Implementation map
+
+| Task/behavior | Owner or starting surface |
+| --- | --- |
+| Dependencies/native build boundary | [Cargo.toml](../../Cargo.toml); [rust-toolchain.toml](../../rust-toolchain.toml) |
+| Build/version generation | [build.rs](../../build.rs) `main`; [utils.rs](../../src/utils.rs) `get_git_hash` |
+| Public exports/module discovery | [lib.rs](../../src/lib.rs), [common.rs](../../src/common.rs), [sound.rs](../../src/sound.rs), [server.rs](../../src/server.rs), [hw_control.rs](../../src/hw_control.rs); declaration surfaces, not implementation owners |
+| Sound CLI/default devices | [rtjam_sound.rs](../../examples/rtjam_sound.rs) `Args`, `main` |
+| Broadcast CLI | [rtjam_broadcast.rs](../../examples/rtjam_broadcast.rs) `main` |
+| Caller-specific settings | [client.rs](../../src/sound/client.rs) `init_config`; [broadcast_server.rs](../../src/server/broadcast_server.rs) `run` |
+| Generic configuration/file persistence | [config.rs](../../src/common/config.rs) `Config`, `MissingConfigError` |
+| Shared thread-compatible errors | [box_error.rs](../../src/common/box_error.rs) `BoxError` |
+| Build/install/release operations | [Makefile](../../Makefile); host-specific, not a portable deployment API |
+| Sound launch/update/service | [jackrun.bash](../pi-scripts/jackrun.bash), [rtjam-jack.service](../pi-scripts/rtjam-jack.service) |
+| Broadcast launch/update/service | [bcastrun.bash](../pi-scripts/bcastrun.bash), [rtjam-broadcast.service](../pi-scripts/rtjam-broadcast.service) |
+| Static recording-serving example | [nginx.sites-enabled.default](../pi-scripts/nginx.sites-enabled.default); relationship to runtime catalog paths is not established |
+
+## Validation surfaces
+
+Tests are embedded in source files, with Rustdoc examples in some modules.
+Choose the owning test module, not a broad suite by default.
+
+| Area | Test starting point | Constraints |
+| --- | --- | --- |
+| Settings/parser-only changes | `config_tests` in [config.rs](../../src/common/config.rs); `test_param_message` in [param_message.rs](../../src/sound/param_message.rs); `test_cmd_message` in [cmd_message.rs](../../src/server/cmd_message.rs) | Configuration tests use shared temporary-file state |
+| Mixing/buffering | `test_jitter_buffer`, `test_mixer`, `test_fader`, `test_channel_map` in the [sound modules](../../src/sound/) | These focused modules do not start audio devices |
+| UDP/engine | `test_jam_socket`, `test_jam_engine` in the [sound modules](../../src/sound/) | Bind local UDP ports; the socket sending test sends a network datagram |
+| Room membership/tempo | `test_playerlist`, `test_metronome` in the [server modules](../../src/server/) | Inspect exact tests before choosing selectors |
+| Packet files/catalog | `stream_test` in [packet_stream.rs](../../src/common/packet_stream.rs); `recording_test` in [recording.rs](../../src/common/recording.rs) | Require named directories/files; catalog tests remove/recreate `test_catalog` |
+| REST/WebSocket/hardware | `test_api`, `test_room`, `test_lights` in the [common](../../src/common/) and [hardware](../../src/hw_control/) modules | Some contact services or access GPIO; not uniformly hermetic |
+
+For a buffering change, the source-inspected selector is
+`cargo test --lib sound::jitter_buffer::test_jitter_buffer -- --test-threads=1`.
+This command has not been executed as part of the scaffold pass; Cargo can
+still need native dependencies. The existing `make test` serializes the full
+suite but does not remove its filesystem, network, or hardware requirements.
+No tracked documentation linter or CI workflow was found during this pass.
+
+## Deeper analysis
+
+[A01](next-analysis.md#a01-build-configuration-and-launch) completes the
+configuration/platform/launch matrix.
+[A13](next-analysis.md#a13-validation-and-test-routing) verifies test prerequisites
+and safe selectors. Do not mistake source inspection for execution evidence.
+
+## Related docs
+
+- [Client regression strategy](../testing/client-regression.md): proposed
+  ALSA-only hermetic environment, external-behavior coverage, and detailed
+  planning handoffs; distinct from the existing test inventory above.
+- [Sound client](sound-client.md) and [broadcast server](broadcast-server.md):
+  runtime orchestration and thread ownership.
+- [Hardware control](hardware-control.md): overlay generation and device naming.
+- [Existing Pi setup guide](../Pi%2064bit%20aarch64%20setup.md): historical
+  installation guidance; package versions and support claims need verification.

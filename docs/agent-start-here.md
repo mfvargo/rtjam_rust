@@ -23,9 +23,10 @@ platform, and runtime-performance claims are qualified in their owning specs.
    the missing route. The map is a starting point, not permission to skip
    directly dependent callers, tests, or contracts.
 
-See the [work-item index](work-items/README.md) for active plans and completed
-work-item archives; those documents describe proposed work, not authoritative
-current behavior.
+Active plans and completed work-item records live under
+[`work-items/`](work-items/). Work-item completion includes updating the
+authoritative current-state docs before archiving the task; plans describe
+proposed work, not current behavior.
 
 ## System boundaries
 

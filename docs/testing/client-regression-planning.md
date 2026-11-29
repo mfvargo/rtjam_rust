@@ -395,3 +395,52 @@ has been executed by this planning pass.
 The unavailable WebSocket codebase is a deferred evidence TODO owned by T04.
 Any environment/mock seam requiring product changes is a proposed implementation
 prerequisite owned by the relevant task, not an authorized change in this pass.
+
+### TODO: Pi end-to-end performance benchmark harness
+
+Build a separate hardware performance harness for comparing client builds on a
+dedicated networked Raspberry Pi. This supplements the functional regression
+suite; virtual PCM results do not establish physical-device latency or replace
+the suite's parity gates.
+
+- **Deployment and isolation:** Select a specific Pi and build artifact; verify
+  architecture, artifact digest, and target identity. Stage and run the build in
+  an isolated test location with a bounded supervisor, readiness checks,
+  timeouts, log collection, and cleanup. Do not overwrite an installed binary,
+  modify a service, or affect production devices without explicit approval.
+- **Local peers:** Provide a controlled broadcast server and the minimum local
+  HTTP/WebSocket services needed for registration, room joining, and operation.
+  Reuse the designs from [T04](client-cloud-websocket-cases.md) and
+  [T06](client-udp-cases.md) where applicable. Record peer versions, placement,
+  network topology, and readiness; prevent accidental production connections.
+- **Audio stimulus and observation:** Generate reproducible, identifiable
+  signals on both input channels and capture corresponding output. Support a
+  physical-path tier with an external audio generator/capture or loopback
+  fixture connected to the Pi's actual audio interface, including channel and
+  fixture calibration. A virtual ALSA tier may aid automation but must be
+  labeled separately because it bypasses the interface, converters, and
+  physical audio path. Validate stimulus and capture independently.
+- **Measurements:** Record distributions and worst cases for measured
+  round-trip audio latency, jitter, xruns/dropouts, and CPU/memory usage, along
+  with sample rate, period/buffer settings, run duration, warmup, sample count,
+  and relevant errors. Define the measurement endpoints and clock strategy:
+  use a common clock or calibrated synchronization for cross-device timings;
+  otherwise report only valid round-trip measurements. Record raw observations
+  and machine-readable summaries, not just averages or pass/fail.
+- **Comparison and provenance:** Capture build commit and dirty state, binary
+  and dependency-lock digests, toolchain, Pi model/image/kernel, interface and
+  driver, ALSA configuration, scheduling privileges, peers, network, workload,
+  and fixture details. Repeated baseline and candidate runs must use equivalent
+  setups, preserve all results, and show variability; do not invent performance
+  thresholds or discard failed runs. Identify incompatible configurations
+  instead of treating them as directly comparable. Reuse the provenance model
+  in [T01](client-build-baseline.md).
+- **Acceptance:** On an explicitly designated test Pi, demonstrate repeatable
+  deployment and teardown, local-peer operation, validated stereo stimulus and
+  capture, and a saved report comparing two identified builds. Demonstrate
+  the physical-path tier before making hardware-latency claims; report
+  unavailable hardware, calibration, or measurement capability as blocked.
+  Define numeric gates only after measuring baseline variability and agreeing
+  on product requirements.
+
+This is pending work, not a claim that hardware, peers, or measurements exist.

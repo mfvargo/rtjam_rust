@@ -12,12 +12,16 @@ Start with ALSA only. Simulate Pi-specific dependencies. No test may require
 production cloud services, another repository, physical audio/Pi hardware,
 user files, or Internet access. The broadcast server, recording/export tools,
 JACK runtime, web UI, deployment/update infrastructure, and physical electrical
-behavior are outside the initial suite.
+behavior are outside the initial suite. The suite's executable-under-test is
+not a decision about the production delivery format; native versus container
+distribution is tracked separately in [A15](../architecture/next-analysis.md#a15-runtime-packaging-and-distribution-direction).
 
 ## Document and task index
 
 | Need | Read next |
 | --- | --- |
+| Reference executable, build inputs, and offline reproducibility | [Build baseline](client-build-baseline.md) |
+| VM isolation, per-case resources, runner lifecycle, and observation journal | [Runner design](client-test-runner.md) |
 | Broad feature/failure coverage and source owners | [Coverage map](client-regression-coverage.md) |
 | Handing off detailed design to narrower agents | [Planning tasks](client-regression-planning.md) |
 | What the client currently does | [Sound client](../architecture/sound-client.md) |
@@ -83,7 +87,9 @@ unbounded tolerance. No absolute latency SLA is invented in this first pass.
 Use an immutable Linux test VM as the reference execution environment. It gives
 the suite its own kernel, virtual audio devices, network, filesystem, and clock.
 A container can host services or fast cases inside it; a generic container on a
-shared host is not a self-contained replacement for kernel ALSA support.
+shared host is not a self-contained replacement for kernel ALSA support. The
+VM ownership, isolation preflight, runner states, and journal contract are
+detailed in the [T02 runner design](client-test-runner.md).
 
 ```text
 Dedicated test VM: no outside route, no host audio/GPIO/user-directory mounts

@@ -4,9 +4,11 @@
 
 Expand the [architecture](client-regression.md) and
 [coverage map](client-regression-coverage.md) into implementation-ready,
-independently executable work items. These tasks produce plans and case
-specifications, not test code, environment provisioning, or product refactors.
-All are initially pending.
+independently executable work items. These tasks produce plans and case specifications, not test code, environment
+provisioning, or product refactors. T01 and T02's planning documents are
+complete; T03-T11 remain pending. A planning task is done when its handoff doc
+exists and passes its validation criteria, not when the suite described there
+has been executed.
 
 Current code is authoritative. Plan ALSA-only, wholly contained tests with
 local peers and simulated Pi dependencies. No external WebSocket repository,
@@ -63,27 +65,31 @@ Common acceptance rules:
 
 ## Task router and prerequisites
 
-| ID | Planning scope | New output filename | Prerequisites |
-| --- | --- | --- | --- |
-| T01 | Reference artifacts/offline builds | `client-build-baseline.md` | None |
-| T02 | Isolated supervisor/environment | `client-test-runner.md` | None |
-| T03 | CLI/settings/admin cases | `client-config-admin-cases.md` | None |
-| T04 | Local HTTP/WebSocket peers | `client-cloud-websocket-cases.md` | None |
-| T05 | Command/status inventory | `client-command-status-cases.md` | None |
-| T06 | Local UDP/room/client cases | `client-udp-cases.md` | None |
-| T07 | Virtual ALSA/PCM faults | `client-alsa-cases.md` | None |
-| T08 | Signals/mix/pedals/tuners/click | `client-signal-cases.md` | None |
-| T09 | Pi/OS fake boundaries | `client-pi-os-cases.md` | None |
-| T10 | Cross-boundary failures/time | `client-lifecycle-cases.md` | T02, T04, T06, T07 |
-| T11 | Integrating implementation plan | `client-suite-implementation.md` | T01-T10 |
+| ID | Planning scope | New output filename | Prerequisites | Plan status |
+| --- | --- | --- | --- | --- |
+| T01 | Reference artifacts/offline builds | [client-build-baseline.md](client-build-baseline.md) | None | Complete |
+| T02 | Isolated supervisor/environment | [client-test-runner.md](client-test-runner.md) | None | Complete |
+| T03 | CLI/settings/admin cases | `client-config-admin-cases.md` | None | Pending |
+| T04 | Local HTTP/WebSocket peers | `client-cloud-websocket-cases.md` | None | Pending |
+| T05 | Command/status inventory | `client-command-status-cases.md` | None | Pending |
+| T06 | Local UDP/room/client cases | `client-udp-cases.md` | None | Pending |
+| T07 | Virtual ALSA/PCM faults | `client-alsa-cases.md` | None | Pending |
+| T08 | Signals/mix/pedals/tuners/click | `client-signal-cases.md` | None | Pending |
+| T09 | Pi/OS fake boundaries | `client-pi-os-cases.md` | None | Pending |
+| T10 | Cross-boundary failures/time | `client-lifecycle-cases.md` | T02, T04, T06, T07 | Pending |
+| T11 | Integrating implementation plan | `client-suite-implementation.md` | T01-T10, A15 brief | Pending |
 
 T01-T09 can design independently against the parent boundary contract; any
 assumed cross-task interface must be listed for T11 reconciliation. T10 consumes
 the actual supervisor/peer/PCM designs rather than inventing a competing fault
 runner. T11 requires all initial reports, including explicitly blocked pieces.
-External WebSocket reconciliation is a separate deferred TODO, not a required
-prerequisite. These are planning dependencies, not an ordering requirement for
-every future test.
+The [runtime distribution discussion](../architecture/next-analysis.md#a15-runtime-packaging-and-distribution-direction)
+does not block case design or initial harness planning, but its brief should
+inform T11's artifact/runner recommendation. If the product owner has not chosen
+a direction, T11 must record that decision as open rather than assume native or
+container delivery. External WebSocket reconciliation is a separate deferred
+TODO, not a required prerequisite. These are planning dependencies, not an
+ordering requirement for every future test.
 
 ## T01: Reference artifacts and build reproducibility
 
@@ -349,7 +355,10 @@ every future test.
 
 ## T11: Integrating the implementation-ready plan
 
-- **Prerequisites:** T01-T10 plans/reports.
+- **Prerequisites:** T01-T10 plans/reports and the A15 runtime distribution
+  brief. An accepted owner decision is not required; if still open, preserve
+  that choice as an explicit implementation decision rather than assuming a
+  package format.
 - **Scope:** Create `client-suite-implementation.md`; update the parent index,
   coverage-to-case/task links, and task status. No test implementation.
 - **Read:** Parent architecture/coverage and task outputs. Use focused source

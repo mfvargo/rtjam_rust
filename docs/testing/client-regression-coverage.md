@@ -16,7 +16,7 @@ R1/R2/R3/R4 refer to the architecture's
 | Area | Observable coverage | Primary tiers | Detailed planning |
 | --- | --- | --- | --- |
 | C01 | CLI/settings/defaults | R1, R2 | [T03](client-regression-planning.md#t03-cli-configuration-and-administrative-effects) |
-| C02 | Startup/identity/build metadata | R2, R3 | [T01](client-regression-planning.md#t01-reference-artifacts-and-build-reproducibility), [T02](client-regression-planning.md#t02-isolated-runner-and-observation-journal), [T03](client-regression-planning.md#t03-cli-configuration-and-administrative-effects) |
+| C02 | Startup/identity/build metadata | R2, R3 | [T01](client-regression-planning.md#t01-reference-artifacts-and-build-reproducibility), [T02](client-regression-planning.md#t02-isolated-runner-and-observation-journal) / [runner design](client-test-runner.md), [T03](client-regression-planning.md#t03-cli-configuration-and-administrative-effects) |
 | C03 | Cloud registration and keepalive | R2, R4 | [T04](client-regression-planning.md#t04-local-cloud-and-websocket-peers) |
 | C04 | WebSocket transport/envelopes | R2, R4 | [T04](client-regression-planning.md#t04-local-cloud-and-websocket-peers) |
 | C05 | Command vocabulary and routing | R1, R2, R3 | [T05](client-regression-planning.md#t05-command-and-status-characterization) |
@@ -251,5 +251,6 @@ R1/R2/R3/R4 refer to the architecture's
   not silent skips or broadened tolerances.
 
 **Design owners:** [Environment architecture](client-regression.md#recommended-dedicated-environment),
+[runner lifecycle and isolation](client-test-runner.md),
 [comparison rules](client-regression.md#comparison-rules), and
 [integration task](client-regression-planning.md#t11-integrating-the-implementation-ready-plan).

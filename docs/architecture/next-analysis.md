@@ -45,7 +45,10 @@ from source is not a verified command until it has actually run successfully.
 
 All cards are initially **pending**. A01-A13 have no required prerequisites:
 each can read the existing code and scaffold independently. A14 requires their
-reports/results to reconcile the complete map. Missing environment support is
+reports/results to reconcile the complete map. A15 requires A01 and A02. Its
+distribution decision is not a prerequisite for independent behavior/test-case
+planning, but should precede release packaging/update implementation and the
+final implementation recommendation in T11. Missing environment support is
 not a dependency on another card.
 
 | ID | Narrow investigation | Assigned output | Prerequisites |
@@ -64,6 +67,7 @@ not a dependency on another card.
 | A12 | Hardware/overlay contracts | Hardware spec | None |
 | A13 | Safe test/build validation routing | Runtime spec: validation surfaces | None |
 | A14 | Integration/navigation evaluation | Top-level router and cross-spec reconciliation | A01-A13 |
+| A15 | Runtime packaging/distribution direction | New decision brief: native vs OCI/container options | A01, A02 |
 
 Shared-file cards own different sections. Serialize writes or merge isolated
 branches when the execution environment cannot safely edit disjoint sections
@@ -439,6 +443,49 @@ backlog. Record completed/blocked states here in the integration pass.
   success based on navigation alone. Actual targeted-change success should be
   evaluated on a later authorized coding task using this map.
 
+## A15: Runtime packaging and distribution direction
+
+- **Prerequisites:** A01's current build/launch/deployment evidence and A02's
+  client/audio-backend lifecycle map.
+- **Scope/output:** Create
+  `docs/architecture/runtime-distribution-decision.md` as a decision brief
+  for future owner discussion. Compare the current native Raspberry Pi
+  OS/service/script model with OCI container delivery and any narrowly
+  justified hybrid option. This task investigates tradeoffs; it does not
+  authorize choosing or implementing a direction.
+- **Start:** [runtime and development](runtime-and-development.md) build,
+  launch, and deployment sections; [Cargo.toml](../../Cargo.toml),
+  [Makefile](../../Makefile), [Pi scripts/services](../pi-scripts/),
+  [client startup](../../src/sound/client.rs),
+  [ALSA backend](../../src/sound/alsa_thread.rs), hardware access under
+  [src/hw_control](../../src/hw_control/), and the build-baseline plan
+  [T01](../testing/client-build-baseline.md).
+- **Answer:** Which host OS and CPU architectures must be supported? What
+  actually needs compiling per target, and which Rust/native dependencies can
+  live in a builder/runtime image? How do Linux containers obtain ALSA
+  devices/kernel drivers, realtime scheduling/priority, UDP networking, and
+  Pi GPIO/I2C access? What host privileges and hardware setup remain necessary?
+  Compare image size, audio performance/jitter, build reproducibility,
+  configuration/persistent data, secrets, startup supervision, health/failure
+  handling, registry/network requirements, update atomicity/rollback, image
+  provenance/signing, and operational maintenance.
+- **Done:** Produce a source-backed option matrix with constraints, risks,
+  evidence gaps, and decision criteria; distinguish CPU architecture and host
+  kernel requirements from container userland portability. Include a small
+  isolated ALSA feasibility experiment proposal with measurable success/fail
+  criteria, but do not run it without an approved environment. End with the
+  decisions only the product owner can make and a recommendation clearly
+  labeled as advice, not an accepted decision. Explain whether release parity
+  should compare the executable, the shipped image, or both, and what this
+  means for T01/T02/T11 without silently rewriting their scope.
+- **Validation:** Verify every current-state claim against source or existing
+  operational documentation; mark untested ALSA/container behavior as
+  unverified. Check links/anchors and ensure no source, deployment, service,
+  image, or update changes were made.
+- **Non-goals:** Selecting Docker/native unilaterally, building/publishing
+  images, changing cloud update APIs, changing service startup, solving
+  cross-compilation, or treating Docker as support for every OS/architecture.
+
 ## First-pass verification and remaining evidence
 
 The scaffold identifies the owners and principal flows, not every behavioral
@@ -455,5 +502,5 @@ contract. Successful first-pass static checks covered:
 These checks establish path/symbol routing, not semantic completeness or
 measured agent efficiency. No application build, service connection, hardware
 exercise, token measurement, or lower-tier code-change trial is implied.
-A01-A14 remain pending; A14 records deeper integration results after the
+A01-A15 remain pending; A14 records deeper integration results after the
 independent investigations are complete.

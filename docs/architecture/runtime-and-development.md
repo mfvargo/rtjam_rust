@@ -108,7 +108,9 @@ No tracked documentation linter or CI workflow was found during this pass.
 ## Deeper analysis
 
 [A01](next-analysis.md#a01-build-configuration-and-launch) completes the
-configuration/platform/launch matrix.
+configuration/platform/launch matrix. [A15](next-analysis.md#a15-runtime-packaging-and-distribution-direction)
+compares future runtime packaging and distribution options; it is a discussion
+task, not an accepted container decision.
 [A13](next-analysis.md#a13-validation-and-test-routing) verifies test prerequisites
 and safe selectors. Do not mistake source inspection for execution evidence.
 
@@ -117,6 +119,8 @@ and safe selectors. Do not mistake source inspection for execution evidence.
 - [Client regression strategy](../testing/client-regression.md): proposed
   ALSA-only hermetic environment, external-behavior coverage, and detailed
   planning handoffs; distinct from the existing test inventory above.
+- [Client build baseline](../testing/client-build-baseline.md): T01 artifact
+  provenance and offline build plan; build steps are not yet executed.
 - [Sound client](sound-client.md) and [broadcast server](broadcast-server.md):
   runtime orchestration and thread ownership.
 - [Hardware control](hardware-control.md): overlay generation and device naming.

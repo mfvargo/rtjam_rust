@@ -5,10 +5,14 @@ This repository supplies a Rust library, a sound-device client, a room
 broadcast server, recording/export tools, and Raspberry Pi hardware support.
 The rtjam-nation web UI and service are external; this is not their source tree.
 
-**Status:** current architecture and navigation reference, source-checked at
-baseline `d8c81d1`. Paths and principal flows are code-verified; behavioral,
-platform, and runtime-performance claims are qualified in their owning specs.
-`v2` is the documentation branch, not a new feature contract.
+**Status:** product-source baseline `d8c81d1` has been verified unchanged
+through `f5ad3e1`. The standalone regression runner is a tracked, separate
+package and remains validator-only, not an audio/client execution harness. Its
+exact state and offline test results are recorded in its
+[current-state spec](architecture/client-regression-runner.md).
+Paths and principal flows are code-verified; behavioral, platform, and
+runtime-performance claims are qualified in their owning specs. `v2` is the
+documentation branch, not a new feature contract.
 
 ## How to use this map
 
@@ -67,9 +71,9 @@ proposed work, not current behavior.
 Use this map and its linked area specs as the source of truth for repository
 ownership, navigation, and documented current behavior at the stated source
 baseline. Implementation defines behavior; older prose may describe intent or
-an earlier version: the [README](../README.md) says recording is not ported,
-but server recording/playback paths exist; the [Pi launcher](pi-scripts/jackrun.bash)
-currently invokes ALSA, not JACK.
+an earlier version. The archived [Pi setup guide](work-items/archive/deployment/Pi%2064bit%20aarch64%20setup.md)
+is historical, and the [Pi launcher](pi-scripts/jackrun.bash) currently invokes
+ALSA, not JACK.
 
 Keep one primary owner for each contract in the area specs. Link to it from
 other areas instead of copying it. Update this router and the affected spec

@@ -1,7 +1,7 @@
-/target
+target/
 /recs
 /tmp
-/Cargo.lock
+Cargo.lock
 .cargo/
 settings.json
 soundin.cfg

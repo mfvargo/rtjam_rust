@@ -2,15 +2,17 @@
 
 ## Status and goal
 
-**Planned:** port the [ALSA spike](vm-alsa-feasibility-spike.md) tooling to
+**In progress:** port the [ALSA spike](vm-alsa-feasibility-spike.md) tooling to
 Rust and evolve it into the environment and execution controller for the
 [client regression suite](client-regression.md). Given a versioned test case,
 the controller establishes the declared isolated environment, starts and
 supervises required fixtures and the selected client artifact, applies
 case-defined stimuli/faults, records observations, and proves cleanup.
 
-This is a plan, not a claim that the runner, fault mechanisms, or suite are
-implemented. Use the existing stable build environment and record the actual
+The runner currently has a limited case validator; see its
+[current-state contract](../../architecture/client-regression-runner.md).
+The lifecycle, fault mechanisms, and suite are not implemented. Use the
+existing stable build environment and record the actual
 environment and artifact identities; adapt the tooling when that environment
 changes. The initial execution target is Docker on the approved shared Linux
 host, with explicit ownership of test-only virtual audio. Docker is not a
@@ -305,6 +307,13 @@ diagnostic evidence, not an invented latency SLA.
 These are scoped tasks for implementation agents. Do not start a dependent
 task until its listed prerequisites are available; tasks may report `blocked`
 with evidence rather than inventing a capability.
+
+**Progress:** E01 has a standalone Rust package, two validated example case
+descriptors, initial HTTP/driver vocabulary and the T02 result codes. It remains
+open: extend the schema for the real peer, audio, client readiness, evidence,
+resource and oracle contracts as their owners define them, and integrate
+artifact/capability verification before execution. Static validation alone is
+not environment preflight. E02–E08 have not been implemented.
 
 | ID / prerequisites | Work and target | Done when |
 | --- | --- | --- |

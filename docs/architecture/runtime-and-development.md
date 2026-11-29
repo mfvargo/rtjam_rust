@@ -10,8 +10,10 @@ installation, build, and platform claims that have not been executed.
 
 ## Architecture and ownership
 
-This is one Cargo package, not a workspace of services. The library exposes
-common, sound, server, hardware, and utility modules. Runnable programs are
+The product is one Cargo package, not a workspace of services. The separate
+[regression runner package](client-regression-runner.md) is not part of the
+product package. The library exposes common, sound, server, hardware, and
+utility modules. Product runnable programs are
 Cargo examples: `rtjam_sound` and `rtjam_broadcast` are the product entrypoints;
 the other examples exercise hardware, WebSocket transport, or recording export.
 Module declaration files expose modules; they do not own the runtime behavior.
@@ -73,6 +75,7 @@ do not run them for documentation validation.
 | Task/behavior | Owner or starting surface |
 | --- | --- |
 | Dependencies/native build boundary | [Cargo.toml](../../Cargo.toml); [rust-toolchain.toml](../../rust-toolchain.toml) |
+| Regression case validation | [runner package](../../tools/client-regression/runner), [runner contract](client-regression-runner.md) |
 | Build/version generation | [build.rs](../../build.rs) `main`; [utils.rs](../../src/utils.rs) `get_git_hash` |
 | Public exports/module discovery | [lib.rs](../../src/lib.rs), [common.rs](../../src/common.rs), [sound.rs](../../src/sound.rs), [server.rs](../../src/server.rs), [hw_control.rs](../../src/hw_control.rs); declaration surfaces, not implementation owners |
 | Sound CLI/default devices | [rtjam_sound.rs](../../examples/rtjam_sound.rs) `Args`, `main` |
@@ -92,6 +95,7 @@ Choose the owning test module, not a broad suite by default.
 
 | Area | Test starting point | Constraints |
 | --- | --- | --- |
+| Regression case schema and validation CLI | `cargo test --manifest-path tools/client-regression/runner/Cargo.toml` | Standalone package; validates descriptors only, no client execution or host setup |
 | Settings/parser-only changes | `config_tests` in [config.rs](../../src/common/config.rs); `test_param_message` in [param_message.rs](../../src/sound/param_message.rs); `test_cmd_message` in [cmd_message.rs](../../src/server/cmd_message.rs) | Configuration tests use shared temporary-file state |
 | Mixing/buffering | `test_jitter_buffer`, `test_mixer`, `test_fader`, `test_channel_map` in the [sound modules](../../src/sound) | These focused modules do not start audio devices |
 | UDP/engine | `test_jam_socket`, `test_jam_engine` in the [sound modules](../../src/sound) | Bind local UDP ports; the socket sending test sends a network datagram |

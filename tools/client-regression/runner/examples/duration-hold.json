@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "case_id": "duration-hold",
+  "attempt_id": "example-1",
+  "area": "fixture",
+  "tier": "R1",
+  "priority": "P1",
+  "artifact": {
+    "role": "reference",
+    "manifest_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "environment": {
+    "image_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "network": "loopback_only",
+    "filesystem": "case_owned",
+    "synthetic_mac": "02:00:00:00:00:01"
+  },
+  "requires": ["http_response_hold_v1"],
+  "fixtures": [{"kind": "http", "id": "api", "port": 0}],
+  "readiness": [{"actor": "api", "kind": "http_ready"}],
+  "schedule": {
+    "arm": {"kind": "hold_http_response", "actor": "api", "request_id": "request-1"},
+    "release": {"kind": "elapsed", "milliseconds": 2500, "tolerance_ms": 250}
+  },
+  "expectations": [{
+    "kind": "event_occurs",
+    "event": {"actor": "api", "kind": "http_response_released", "correlation_id": "request-1"},
+    "oracle_id": "response-release-v1"
+  }],
+  "evidence": ["journal", "http"],
+  "cleanup": {"owner": "runner", "held_response": "close"},
+  "deadlines_ms": {"startup": 10000, "scenario": 20000, "observation": 5000, "teardown": 5000}
+}

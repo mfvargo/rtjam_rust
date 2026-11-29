@@ -47,7 +47,7 @@ proposed work, not current behavior.
 
 | Task or symptom | Read | Start in code |
 | --- | --- | --- |
-| Client regression environment, ALSA parity coverage, or test-plan handoffs | [Client regression work items](work-items/testing/client-regression.md), then its coverage and implementation plan | Current client source owners linked there; detailed handoffs are archived and the dedicated local peers/virtual ALSA suite is not implemented |
+| Client regression environment, ALSA parity coverage, or test-plan handoffs | [Runner case validation](architecture/client-regression-runner.md); [client regression work items](work-items/testing/client-regression.md) | [Standalone runner](../tools/client-regression/runner); local peers, full runner lifecycle, and virtual ALSA suite are not implemented |
 | Build, CLI, configuration, service launch, updates, or test selection | [Runtime and development](architecture/runtime-and-development.md) | [entrypoints](../examples), [manifest](../Cargo.toml), [configuration](../src/common/config.rs) |
 | Client startup, thread lifecycle, JACK/ALSA callbacks, or stopping audio | [Sound client](architecture/sound-client.md) | [client orchestration](../src/sound/client.rs), then the named backend |
 | Local monitoring, outbound mute, tuning, pedal loading, or effect integration | [Sound client](architecture/sound-client.md) | [JamEngine](../src/sound/jam_engine.rs); algorithms are external |

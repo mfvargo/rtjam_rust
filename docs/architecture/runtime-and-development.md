@@ -121,6 +121,9 @@ and safe selectors. Do not mistake source inspection for execution evidence.
   planning handoffs; distinct from the existing test inventory above.
 - [Client build baseline](../testing/client-build-baseline.md): T01 artifact
   provenance and offline build plan; build steps are not yet executed.
+- [Client CLI/config/admin cases](../testing/client-config-admin-cases.md):
+  T03 behavior cases for the existing client entrypoint and administrative
+  effects; plans only, not executed.
 - [Sound client](sound-client.md) and [broadcast server](broadcast-server.md):
   runtime orchestration and thread ownership.
 - [Hardware control](hardware-control.md): overlay generation and device naming.

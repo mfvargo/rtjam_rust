@@ -22,6 +22,8 @@ distribution is tracked separately in [A15](../architecture/next-analysis.md#a15
 | --- | --- |
 | Reference executable, build inputs, and offline reproducibility | [Build baseline](client-build-baseline.md) |
 | VM isolation, per-case resources, runner lifecycle, and observation journal | [Runner design](client-test-runner.md) |
+| CLI, settings, and safe administrative behavior cases | [CLI/config/admin plan](client-config-admin-cases.md) |
+| Local registration, service ping, WebSocket envelopes, and reconnect/fault cases | [Cloud/WebSocket cases](client-cloud-websocket-cases.md) |
 | Broad feature/failure coverage and source owners | [Coverage map](client-regression-coverage.md) |
 | Handing off detailed design to narrower agents | [Planning tasks](client-regression-planning.md) |
 | What the client currently does | [Sound client](../architecture/sound-client.md) |
@@ -170,7 +172,9 @@ success-shaped defaults.
 The other WebSocket codebase is unavailable. Local fixtures are therefore
 Rust-client-authoritative characterization, not certification of an external
 service. Keep an explicit future reconciliation TODO, and do not block the
-hermetic suite or fetch another repository automatically.
+hermetic suite or fetch another repository automatically. The local peer's
+route, frame, fixture, and case contract is detailed in
+[T04](client-cloud-websocket-cases.md); external reconciliation remains open.
 
 ### Pi and other mock boundaries
 
@@ -187,8 +191,10 @@ Passing the no-hardware branch alone is not coverage of simulated hardware.
 
 Control MAC discovery and file/command dependencies inside the VM. Test
 administrative commands with harmless fixtures and dedicated child processes,
-not host shutdown/update actions. Record mock-visible effects separately from
-what an unmodified executable demonstrably exercises.
+not host shutdown/update actions. The [T03 cases](client-config-admin-cases.md)
+define the allowlisted fixture PATH, expected process/file observations, and
+which engine commands remain blocked pending virtual ALSA. Record mock-visible
+effects separately from what an unmodified executable demonstrably exercises.
 
 ## Execution tiers and rollout
 

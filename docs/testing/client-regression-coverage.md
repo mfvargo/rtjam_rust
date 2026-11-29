@@ -15,10 +15,10 @@ R1/R2/R3/R4 refer to the architecture's
 
 | Area | Observable coverage | Primary tiers | Detailed planning |
 | --- | --- | --- | --- |
-| C01 | CLI/settings/defaults | R1, R2 | [T03](client-regression-planning.md#t03-cli-configuration-and-administrative-effects) |
+| C01 | CLI/settings/defaults | R1, R2 | [T03](client-regression-planning.md#t03-cli-configuration-and-administrative-effects) / [case plan](client-config-admin-cases.md) |
 | C02 | Startup/identity/build metadata | R2, R3 | [T01](client-regression-planning.md#t01-reference-artifacts-and-build-reproducibility), [T02](client-regression-planning.md#t02-isolated-runner-and-observation-journal) / [runner design](client-test-runner.md), [T03](client-regression-planning.md#t03-cli-configuration-and-administrative-effects) |
-| C03 | Cloud registration and keepalive | R2, R4 | [T04](client-regression-planning.md#t04-local-cloud-and-websocket-peers) |
-| C04 | WebSocket transport/envelopes | R2, R4 | [T04](client-regression-planning.md#t04-local-cloud-and-websocket-peers) |
+| C03 | Cloud registration and keepalive | R2, R4 | [T04](client-regression-planning.md#t04-local-cloud-and-websocket-peers) / [case plan](client-cloud-websocket-cases.md) |
+| C04 | WebSocket transport/envelopes | R2, R4 | [T04](client-regression-planning.md#t04-local-cloud-and-websocket-peers) / [case plan](client-cloud-websocket-cases.md) |
 | C05 | Command vocabulary and routing | R1, R2, R3 | [T05](client-regression-planning.md#t05-command-and-status-characterization) |
 | C06 | UDP audio/protocol/remote players | R1, R2, R3 | [T06](client-regression-planning.md#t06-udp-peer-and-client-room-behavior) |
 | C07 | ALSA negotiation/conversion/faults | R1, R3, R4 | [T07](client-regression-planning.md#t07-alsa-devices-conversion-and-fault-injection) |
@@ -26,7 +26,7 @@ R1/R2/R3/R4 refer to the architecture's
 | C09 | Pedals/tuning/metronome | R1, R2, R3 | [T08](client-regression-planning.md#t08-signal-mixing-effects-and-audio-oracles) |
 | C10 | Telemetry shape and meaning | R1, R2, R3 | [T05](client-regression-planning.md#t05-command-and-status-characterization), [T08](client-regression-planning.md#t08-signal-mixing-effects-and-audio-oracles) |
 | C11 | Simulated Pi/OS dependencies | R1, R2 | [T09](client-regression-planning.md#t09-pi-and-os-dependency-boundaries) |
-| C12 | Administrative files/exits/commands | R1, R2 | [T03](client-regression-planning.md#t03-cli-configuration-and-administrative-effects) |
+| C12 | Administrative files/exits/commands | R1, R2 | [T03](client-regression-planning.md#t03-cli-configuration-and-administrative-effects) / [case plan](client-config-admin-cases.md) |
 | C13 | Cross-boundary failure/recovery | R2, R3, R4 | [T10](client-regression-planning.md#t10-lifecycle-faults-and-long-duration-cases) |
 | C14 | Timing/continuity/long-run parity | R3, R4 | [T10](client-regression-planning.md#t10-lifecycle-faults-and-long-duration-cases) |
 | C15 | Environment/oracle failure detection | All | [T02](client-regression-planning.md#t02-isolated-runner-and-observation-journal), [T11](client-regression-planning.md#t11-integrating-the-implementation-ready-plan) |

@@ -5,10 +5,10 @@
 Expand the [architecture](client-regression.md) and
 [coverage map](client-regression-coverage.md) into implementation-ready,
 independently executable work items. These tasks produce plans and case specifications, not test code, environment
-provisioning, or product refactors. T01 and T02's planning documents are
-complete; T03-T11 remain pending. A planning task is done when its handoff doc
-exists and passes its validation criteria, not when the suite described there
-has been executed.
+provisioning, or product refactors. T01-T04's planning documents are complete;
+T05-T11 remain pending. A planning task is done when its handoff doc exists
+and passes its validation criteria, not when the suite described there has
+been executed.
 
 Current code is authoritative. Plan ALSA-only, wholly contained tests with
 local peers and simulated Pi dependencies. No external WebSocket repository,
@@ -69,8 +69,8 @@ Common acceptance rules:
 | --- | --- | --- | --- | --- |
 | T01 | Reference artifacts/offline builds | [client-build-baseline.md](client-build-baseline.md) | None | Complete |
 | T02 | Isolated supervisor/environment | [client-test-runner.md](client-test-runner.md) | None | Complete |
-| T03 | CLI/settings/admin cases | `client-config-admin-cases.md` | None | Pending |
-| T04 | Local HTTP/WebSocket peers | `client-cloud-websocket-cases.md` | None | Pending |
+| T03 | CLI/settings/admin cases | [client-config-admin-cases.md](client-config-admin-cases.md) | None | Complete |
+| T04 | Local HTTP/WebSocket peers | [client-cloud-websocket-cases.md](client-cloud-websocket-cases.md) | None | Complete |
 | T05 | Command/status inventory | `client-command-status-cases.md` | None | Pending |
 | T06 | Local UDP/room/client cases | `client-udp-cases.md` | None | Pending |
 | T07 | Virtual ALSA/PCM faults | `client-alsa-cases.md` | None | Pending |

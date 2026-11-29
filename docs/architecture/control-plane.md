@@ -109,3 +109,5 @@ command families and the emitted status shapes.
 - [Runtime and development](runtime-and-development.md): URL defaults and
   process/service behavior.
 - [Hardware control](hardware-control.md): hardware-message effects.
+- [Client cloud/WebSocket cases](../testing/client-cloud-websocket-cases.md):
+  hermetic local-peer cases based on the Rust client's observed wire behavior.

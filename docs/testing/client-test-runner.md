@@ -208,8 +208,8 @@ and only case-owned paths contain outputs. A failed cleanup is a hard
 infrastructure failure and prevents reuse of the VM until reset/replacement.
 
 Cases expressly testing a client-initiated exit use their own expected-exit
-oracle and must not be confused with supervisor teardown. T03/T10 define those
-cases.
+oracle and must not be confused with supervisor teardown. The
+[T03 case plan](client-config-admin-cases.md) and T10 define those cases.
 
 ## Observation journal and result model
 
@@ -314,6 +314,10 @@ must itself be a regression artifact.
 - [Suite architecture](client-regression.md): boundary rules and broad topology.
 - [Coverage map](client-regression-coverage.md): C02 readiness and C15
   environment/oracle-integrity coverage.
+- [CLI/config/admin cases](client-config-admin-cases.md): process inputs,
+  safe fixture tools, and expected file/exit observations.
+- [Cloud/WebSocket cases](client-cloud-websocket-cases.md): local peer
+  lifecycle, protocol capture, and scenario-control requirements.
 - [Planning tasks](client-regression-planning.md): T02 handoff and T10/T11
   dependencies.
 - [Build baseline](client-build-baseline.md): immutable artifact identity and

@@ -1,0 +1,436 @@
+use crate::evidence::{verify_blob, write_blob, RawEvidence};
+use crate::http_fixture::{FixtureEvent, HttpFixture};
+use crate::journal::{Cleanup, Journal, Outcome, TerminalResult};
+use crate::schedule::{Decision, Scheduler};
+use crate::{Action, Case, Event, EventKind, Expectation, Fixture, Release, ResultCode};
+use rtjam_regression_peer::PeerExit;
+use serde_json::json;
+use std::fs;
+use std::io::{self, Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::os::unix::fs::DirBuilderExt;
+use std::path::Path;
+use std::sync::mpsc::RecvTimeoutError;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+struct Failure {
+    code: ResultCode,
+    reason: String,
+}
+
+impl Failure {
+    fn harness(reason: impl Into<String>) -> Self {
+        Self {
+            code: ResultCode::HarnessError,
+            reason: reason.into(),
+        }
+    }
+
+    fn outcome(self) -> Outcome {
+        Outcome {
+            code: self.code,
+            reason: self.reason,
+        }
+    }
+}
+
+/// Exercise the local fixture with a synthetic client, not the product.
+pub fn run(case: &Case, output: &Path) -> io::Result<TerminalResult> {
+    let source_clock_start = Instant::now();
+    fs::DirBuilder::new().mode(0o700).create(output)?;
+    let mut journal = Journal::create(
+        &output.join("journal.jsonl"),
+        "fixture-selftest",
+        &case.case_id,
+        &case.attempt_id,
+    )?;
+    let Action::HoldHttpResponse { actor, .. } = &case.schedule.arm;
+    if case
+        .fixtures
+        .iter()
+        .any(|fixture| matches!(fixture, Fixture::Http { id, .. } if id != actor))
+    {
+        return journal.finish(
+            Outcome {
+                code: ResultCode::Blocked,
+                reason: "fixture self-test supports only one HTTP fixture".to_owned(),
+            },
+            Cleanup::NotAllocated,
+        );
+    }
+    let fixture = match HttpFixture::from_case(case) {
+        Ok(fixture) => fixture,
+        Err(error) => {
+            return journal.finish(
+                Failure::harness(format!("start HTTP fixture: {error}")).outcome(),
+                Cleanup::NotAllocated,
+            )
+        }
+    };
+    let mut client = None;
+    let mut response = None;
+    let mut evidence = Vec::new();
+    let active = exercise(
+        case,
+        &fixture,
+        &mut journal,
+        output,
+        &mut client,
+        &mut response,
+        &mut evidence,
+        source_clock_start,
+    );
+    let mut primary = match active {
+        Ok(()) => Outcome {
+            code: ResultCode::Passed,
+            reason: "fixture self-test observations matched; no client was run".to_owned(),
+        },
+        Err(failure) => failure.outcome(),
+    };
+    let timeout = Duration::from_millis(case.deadlines_ms.teardown);
+    let started = Instant::now();
+    let mut cleanup_failure = None;
+    let mut journal_failure = None;
+    match fixture.shutdown(timeout) {
+        Ok(PeerExit::Completed) => {}
+        Ok(PeerExit::Failed(error)) => {
+            if let Err(failure) =
+                journal.record(actor, "fixture_exit", &json!({"error": error.to_string()}))
+            {
+                journal_failure = Some(failure);
+            }
+            if primary.code == ResultCode::Passed {
+                primary = Failure::harness(format!("HTTP fixture failed: {error}")).outcome();
+            }
+        }
+        Ok(PeerExit::Panicked) => {
+            if let Err(failure) =
+                journal.record(actor, "fixture_exit", &json!({"error": "worker panicked"}))
+            {
+                journal_failure = Some(failure);
+            }
+            if primary.code == ResultCode::Passed {
+                primary = Failure::harness("HTTP fixture worker panicked").outcome();
+            }
+        }
+        Err(error) => cleanup_failure = Some(format!("HTTP fixture cleanup: {error}")),
+    }
+    if let Some(client) = client {
+        let remaining = timeout.saturating_sub(started.elapsed());
+        match join_client(client, remaining) {
+            Ok(Ok(actual)) if primary.code == ResultCode::Passed => {
+                if response.as_deref() != Some(actual.as_slice()) {
+                    primary =
+                        Failure::harness("synthetic client response differs from peer capture")
+                            .outcome();
+                }
+            }
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => {
+                if let Err(failure) = journal.record(
+                    "driver",
+                    "client_exit",
+                    &json!({"error": error.to_string()}),
+                ) {
+                    if journal_failure.is_none() {
+                        journal_failure = Some(failure);
+                    }
+                }
+                if primary.code == ResultCode::Passed {
+                    primary = Failure::harness(format!("synthetic client: {error}")).outcome();
+                }
+            }
+            Err(error) => {
+                let message = format!("synthetic client cleanup: {error}");
+                cleanup_failure = Some(match cleanup_failure {
+                    Some(previous) => format!("{previous}; {message}"),
+                    None => message,
+                });
+            }
+        }
+    }
+    if let Some(error) = journal_failure {
+        return Err(error);
+    }
+    for blob in &evidence {
+        if let Err(error) = verify_blob(output, blob) {
+            journal.record(
+                "runner",
+                "evidence_failure",
+                &json!({"raw": blob, "error": error.to_string(), "prior_outcome": primary}),
+            )?;
+            primary = Failure::harness(format!("evidence verification failed: {error}")).outcome();
+        }
+    }
+    journal.finish(
+        primary,
+        match cleanup_failure {
+            Some(reason) => Cleanup::Failed { reason },
+            None => Cleanup::Verified,
+        },
+    )
+}
+
+fn exercise(
+    case: &Case,
+    fixture: &HttpFixture,
+    journal: &mut Journal,
+    output: &Path,
+    client: &mut Option<JoinHandle<io::Result<Vec<u8>>>>,
+    response: &mut Option<Vec<u8>>,
+    evidence: &mut Vec<RawEvidence>,
+    source_clock_start: Instant,
+) -> Result<(), Failure> {
+    let startup = Duration::from_millis(case.deadlines_ms.startup);
+    let ready = fixture
+        .recv_timeout(startup)
+        .map_err(|error| Failure::harness(format!("fixture readiness: {error}")))?;
+    let FixtureEvent::Observation(ready) = ready else {
+        return Err(Failure::harness("HTTP fixture failed before readiness"));
+    };
+    if ready.event.kind != EventKind::HttpReady {
+        return Err(Failure::harness("unexpected HTTP fixture readiness event"));
+    }
+    journal
+        .record(
+            &ready.event.actor,
+            "http_ready",
+            &json!({
+                "address": fixture.address().to_string(),
+                "source_monotonic_ns": ready.at.duration_since(source_clock_start).as_nanos()
+            }),
+        )
+        .map_err(|error| Failure::harness(format!("journal readiness: {error}")))?;
+    let mut observed = vec![ready.event];
+    for fixture in &case.fixtures {
+        if let Fixture::TestDriver { id } = fixture {
+            let event = Event {
+                actor: id.clone(),
+                kind: EventKind::TestDriverReady,
+                correlation_id: None,
+            };
+            journal
+                .record(id, "test_driver_ready", &json!({}))
+                .map_err(|error| Failure::harness(format!("journal driver readiness: {error}")))?;
+            observed.push(event);
+        }
+    }
+    if case.readiness.iter().any(|event| !observed.contains(event)) {
+        return Err(Failure::harness(
+            "declared fixture readiness was not observed",
+        ));
+    }
+    let mut scheduler = Scheduler::from_case(case, Instant::now()).map_err(Failure::harness)?;
+    let Action::HoldHttpResponse { actor, .. } = &case.schedule.arm;
+    let Fixture::Http { request, .. } = case
+        .fixture(actor)
+        .map_err(|error| Failure::harness(error.to_string()))?
+    else {
+        return Err(Failure::harness("HTTP hold fixture is unavailable"));
+    };
+    let request_bytes = format!(
+        "{} {} HTTP/1.1\r\nContent-Length: {}\r\n\r\n{}",
+        request.method,
+        request.path,
+        request.body.len(),
+        request.body
+    )
+    .into_bytes();
+    let address = fixture.address();
+    let client_timeout = Duration::from_millis(case.deadlines_ms.scenario);
+    let mut held_source_at = None;
+    *client = Some(
+        thread::Builder::new()
+            .name("rtjam-synthetic-client".to_owned())
+            .spawn(move || synthetic_client(address, &request_bytes, client_timeout))
+            .map_err(|error| Failure::harness(format!("start synthetic client: {error}")))?,
+    );
+    loop {
+        let deadline = scheduler
+            .next_deadline()
+            .ok_or_else(|| Failure::harness("scheduler became terminal without a result"))?;
+        let wait = deadline.saturating_duration_since(Instant::now());
+        let decision = match fixture.recv_timeout(wait) {
+            Ok(FixtureEvent::Observation(observation)) => {
+                let receipt_at = Instant::now();
+                let decision = scheduler.observe(&observation.event, receipt_at);
+                if observation.event.kind == EventKind::HttpResponseHeld {
+                    held_source_at = Some(observation.at);
+                }
+                let raw = match observation.raw {
+                    Some(bytes) => {
+                        let name = match observation.event.kind {
+                            EventKind::HttpRequestReceived => "request.bin",
+                            EventKind::HttpResponseReleased => {
+                                *response = Some(bytes.clone());
+                                "response.bin"
+                            }
+                            _ => return Err(Failure::harness("unexpected raw fixture event")),
+                        };
+                        let blob = write_blob(output, name, &bytes).map_err(|error| {
+                            Failure::harness(format!("write raw evidence: {error}"))
+                        })?;
+                        evidence.push(blob);
+                        evidence.last()
+                    }
+                    None => None,
+                };
+                journal
+                    .record(
+                        &observation.event.actor,
+                        "fixture_event",
+                        &json!({
+                            "event": observation.event,
+                            "raw": raw,
+                            "source_monotonic_ns": observation.at.duration_since(source_clock_start).as_nanos()
+                        }),
+                    )
+                    .map_err(|error| Failure::harness(format!("journal fixture event: {error}")))?;
+                if observation.event.kind == EventKind::HttpResponseReleased {
+                    if let Release::Elapsed {
+                        milliseconds,
+                        tolerance_ms,
+                    } = case.schedule.release
+                    {
+                        let held_at = held_source_at
+                            .ok_or_else(|| Failure::harness("release has no source hold time"))?;
+                        let elapsed =
+                            observation
+                                .at
+                                .checked_duration_since(held_at)
+                                .ok_or_else(|| {
+                                    Failure::harness("fixture source timestamps are out of order")
+                                })?;
+                        let minimum = Duration::from_millis(milliseconds);
+                        if elapsed < minimum
+                            || elapsed - minimum > Duration::from_millis(tolerance_ms)
+                        {
+                            return Err(Failure::harness(
+                                "fixture source release was outside the declared timing window",
+                            ));
+                        }
+                    }
+                }
+                observed.push(observation.event.clone());
+                if decision.is_none() && observation.event.kind == EventKind::HttpResponseHeld {
+                    if let Release::ObservedEvent { event, .. } = &case.schedule.release {
+                        if event.kind == EventKind::TestDriverContinue {
+                            let decision = scheduler.observe(event, Instant::now());
+                            journal
+                                .record(
+                                    &event.actor,
+                                    "test_driver_continue",
+                                    &json!({"event": event}),
+                                )
+                                .map_err(|error| {
+                                    Failure::harness(format!("journal trigger: {error}"))
+                                })?;
+                            observed.push(event.clone());
+                            decision
+                        } else {
+                            decision
+                        }
+                    } else {
+                        decision
+                    }
+                } else {
+                    decision
+                }
+            }
+            Ok(FixtureEvent::Unexpected { raw, reason, .. })
+            | Ok(FixtureEvent::Failure { raw, reason, .. }) => {
+                let blob = write_blob(output, "failed-request.bin", &raw)
+                    .map_err(|error| Failure::harness(format!("write failed request: {error}")))?;
+                journal
+                    .record(
+                        actor,
+                        "fixture_failure",
+                        &json!({"reason": reason, "raw": blob}),
+                    )
+                    .map_err(|error| {
+                        Failure::harness(format!("journal fixture failure: {error}"))
+                    })?;
+                evidence.push(blob);
+                return Err(Failure::harness(format!("HTTP fixture: {reason}")));
+            }
+            Err(RecvTimeoutError::Timeout) => scheduler.poll(Instant::now()),
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(Failure::harness("HTTP fixture event channel closed"))
+            }
+        };
+        match decision {
+            Some(Decision::Release { held_for }) => {
+                journal
+                    .record(
+                        "runner",
+                        "release_issued",
+                        &json!({"held_for_ns": held_for.as_nanos()}),
+                    )
+                    .map_err(|error| Failure::harness(format!("journal release: {error}")))?;
+                if let Some(Decision::Failed { code, reason }) = scheduler.poll(Instant::now()) {
+                    return Err(Failure { code, reason });
+                }
+                fixture
+                    .release()
+                    .map_err(|error| Failure::harness(format!("release response: {error}")))?;
+            }
+            Some(Decision::Released { held_for }) => {
+                journal
+                    .record(
+                        "runner",
+                        "release_confirmed",
+                        &json!({"held_for_ns": held_for.as_nanos()}),
+                    )
+                    .map_err(|error| {
+                        Failure::harness(format!("journal release confirmation: {error}"))
+                    })?;
+                break;
+            }
+            Some(Decision::Failed { code, reason }) => return Err(Failure { code, reason }),
+            None => {}
+        }
+    }
+    for expectation in &case.expectations {
+        let Expectation::EventOccurs { event, .. } = expectation;
+        if !observed.contains(event) {
+            return Err(Failure::harness("expected fixture event was not observed"));
+        }
+    }
+    Ok(())
+}
+
+fn synthetic_client(address: SocketAddr, request: &[u8], timeout: Duration) -> io::Result<Vec<u8>> {
+    let mut socket = TcpStream::connect_timeout(&address, timeout)?;
+    socket.set_read_timeout(Some(timeout))?;
+    socket.set_write_timeout(Some(timeout))?;
+    socket.write_all(request)?;
+    let mut response = Vec::new();
+    socket
+        .take(1024 * 1024 + 16 * 1024 + 1)
+        .read_to_end(&mut response)?;
+    if response.len() > 1024 * 1024 + 16 * 1024 {
+        return Err(io::Error::other("synthetic client response exceeded limit"));
+    }
+    Ok(response)
+}
+
+fn join_client(
+    client: JoinHandle<io::Result<Vec<u8>>>,
+    timeout: Duration,
+) -> io::Result<io::Result<Vec<u8>>> {
+    let end = Instant::now()
+        .checked_add(timeout)
+        .ok_or_else(|| io::Error::other("client cleanup deadline overflow"))?;
+    while !client.is_finished() {
+        if Instant::now() >= end {
+            return Err(io::Error::other(
+                "synthetic client did not stop by deadline",
+            ));
+        }
+        thread::sleep(Duration::from_millis(5).min(end.saturating_duration_since(Instant::now())));
+    }
+    client
+        .join()
+        .map_err(|_| io::Error::other("synthetic client panicked"))
+}

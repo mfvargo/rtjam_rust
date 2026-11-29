@@ -315,8 +315,10 @@ uses `RWInterleaved` and a 256-frame buffer, while playback uses
 software thresholds. Consult the [ALSA source](../../../src/sound/alsa_thread.rs)
 and [T07 contract](../archive/testing/client-alsa-cases.md#source-backed-pcm-contract)
 for exact requests and record actual negotiated hardware/software values.
-Rate and period are requested with nearest-value negotiation; report any
-difference and block cases requiring values the device cannot supply.
+With `alsa` 0.9.1 the client's rate and period setters call the non-`_near`
+ALSA functions despite the `ValueOr::Nearest` direction argument. The C probe
+uses `*_near` instead. Record actual values and setter mode; block cases
+requiring values the device cannot supply.
 
 Use a small standalone ALSA probe, independent of product sample-conversion
 helpers. It should open all four endpoints with explicit formats and bounded

@@ -3,7 +3,12 @@ name = "rtjam-regression-runner"
 version = "0.1.0"
 edition = "2021"
 publish = false
+default-run = "rtjam-regression-runner"
 
 [dependencies]
+alsa = "=0.9.1"
+libc = "0.2"
+rtjam-regression-peer = { path = "../peers/rtjam_peer" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"

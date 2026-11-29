@@ -37,10 +37,11 @@ service, or user audio is needed.
 - Full-client cases use the actual example executable with `--alsa`,
   `--in-dev`, and `--out-dev`. Startup also needs the local service/WebSocket
   fixture because the client retries registration until it has a token.
-- The negotiated rate/access/period can differ from requested values because
-  rate and period use `ValueOr::Nearest`. Record the hardware and software
-  values returned by ALSA; fail preflight if a case requires a value the
-  selected PCM did not negotiate.
+- The client uses `set_rate` and `set_period_size` with
+  `ValueOr::Nearest`. In `alsa` 0.9.1 these call ALSA's non-`_near` setters;
+  the enum is the direction argument, not nearest-value negotiation. Record
+  returned hardware and software values, and fail preflight if a required
+  setting cannot be installed or observed.
 
 ## Source-backed PCM contract
 

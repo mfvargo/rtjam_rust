@@ -2,6 +2,15 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fmt;
 
+pub mod audio_host;
+pub mod evidence;
+pub mod fixture_selftest;
+pub mod http_fixture;
+pub mod journal;
+pub mod lease;
+pub mod schedule;
+pub mod signal;
+
 #[derive(Debug)]
 pub struct CaseError(String);
 
@@ -110,8 +119,30 @@ enum Capability {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Fixture {
-    Http { id: String, port: u16 },
-    TestDriver { id: String },
+    Http {
+        id: String,
+        port: u16,
+        request: HttpRequest,
+        response: HttpResponse,
+    },
+    TestDriver {
+        id: String,
+    },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HttpRequest {
+    method: String,
+    path: String,
+    body: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HttpResponse {
+    status: u16,
+    body: String,
 }
 
 impl Fixture {
@@ -122,17 +153,17 @@ impl Fixture {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Event {
-    actor: String,
-    kind: EventKind,
-    correlation_id: Option<String>,
+pub struct Event {
+    pub actor: String,
+    pub kind: EventKind,
+    pub correlation_id: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum EventKind {
+pub enum EventKind {
     HttpReady,
     HttpRequestReceived,
     HttpResponseHeld,
@@ -276,6 +307,11 @@ impl Case {
                 return Err(invalid(format!("deadline {name} must be positive")));
             }
         }
+        self.deadlines_ms
+            .startup
+            .checked_add(self.deadlines_ms.scenario)
+            .and_then(|total| total.checked_add(self.deadlines_ms.observation))
+            .ok_or_else(|| invalid("combined fixture deadlines overflow"))?;
 
         let mut capabilities = HashSet::new();
         for capability in &self.requires {
@@ -291,6 +327,21 @@ impl Case {
                 return Err(invalid(format!("duplicate fixture id: {}", fixture.id())));
             }
             match fixture {
+                Fixture::Http {
+                    request, response, ..
+                } if request.method.is_empty()
+                    || !request.method.bytes().all(|byte| byte.is_ascii_uppercase())
+                    || !request.path.starts_with('/')
+                    || request
+                        .path
+                        .bytes()
+                        .any(|byte| byte.is_ascii_control() || byte == b' ')
+                    || request.body.len() > 1024 * 1024
+                    || !(200..=599).contains(&response.status)
+                    || response.body.len() > 1024 * 1024 =>
+                {
+                    return Err(invalid("invalid scripted HTTP request or response"));
+                }
                 Fixture::Http { port, .. } if *port != 0 && !fixed_http_ports.insert(*port) => {
                     return Err(invalid(format!("duplicate HTTP port: {port}")));
                 }
@@ -335,8 +386,8 @@ impl Case {
                 let _ = on_missing;
                 self.validate_event(event)?;
                 match event.kind {
-                    EventKind::TestDriverContinue | EventKind::HttpRequestReceived => {}
-                    EventKind::HttpResponseHeld
+                    EventKind::TestDriverContinue => {}
+                    EventKind::HttpRequestReceived | EventKind::HttpResponseHeld
                         if event.actor == *actor
                             && event.correlation_id.as_deref() == Some(request_id) => {}
                     _ => return Err(invalid("unsupported or circular event-release trigger")),
@@ -567,10 +618,18 @@ mod tests {
             case["schedule"]["release"]["event"] = json!({
                 "actor": "api",
                 "kind": "http_request_received",
-                "correlation_id": "other-request"
+                "correlation_id": "request-1"
             });
         })
         .is_ok());
+        assert!(case_with_change(EVENT, |case| {
+            case["schedule"]["release"]["event"] = json!({
+                "actor": "api",
+                "kind": "http_request_received",
+                "correlation_id": "other-request"
+            });
+        })
+        .is_err());
         assert!(case_with_change(EVENT, |case| {
             case["schedule"]["release"]["event"] = json!({
                 "actor": "api",

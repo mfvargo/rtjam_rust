@@ -1,4 +1,5 @@
 use std::process::Command;
+use std::{fs, time::SystemTime};
 
 #[test]
 fn validate_command_does_not_claim_to_run_the_case() {
@@ -34,4 +35,108 @@ fn unsupported_execution_and_missing_file_fail() {
         assert!(!output.status.success());
         assert!(!output.stderr.is_empty());
     }
+}
+
+#[test]
+fn parameter_probe_rejects_physical_or_unknown_device_before_opening() {
+    let output = Command::new(env!("CARGO_BIN_EXE_rtjam-pcm-parameters"))
+        .args([
+            "near",
+            "hw:0,0",
+            "hw:Loopback,1,0",
+            "hw:Loopback,1,1",
+            "hw:Loopback,0,1",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8(output.stderr)
+        .unwrap()
+        .contains("only the declared test-only Loopback endpoints"));
+}
+
+#[test]
+fn fixture_self_test_runs_the_script_and_retains_evidence() {
+    let unique = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let directory =
+        std::env::temp_dir().join(format!("rtjam-cli-fixture-{}-{unique}", std::process::id()));
+    let output = Command::new(env!("CARGO_BIN_EXE_rtjam-regression-runner"))
+        .arg("fixture-self-test")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/examples/event-hold.json"
+        ))
+        .arg(&directory)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["scope"], "fixture_self_test");
+    assert_eq!(result["result"]["outcome"]["code"], "passed");
+    let journal = fs::read_to_string(directory.join("journal.jsonl")).unwrap();
+    assert!(journal.contains("terminal_result"));
+    assert!(fs::read(directory.join("request.bin"))
+        .unwrap()
+        .ends_with(b"\r\n\r\n{}"));
+    assert!(fs::read(directory.join("response.bin"))
+        .unwrap()
+        .ends_with(b"{\"jamUnit\":{\"token\":\"synthetic\"}}"));
+    for name in ["journal.jsonl", "request.bin", "response.bin"] {
+        fs::remove_file(directory.join(name)).unwrap();
+    }
+    fs::remove_dir(directory).unwrap();
+}
+
+#[test]
+fn fixture_self_test_reports_missing_expectation_and_still_cleans_up() {
+    let unique = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let directory =
+        std::env::temp_dir().join(format!("rtjam-cli-failure-{}-{unique}", std::process::id()));
+    fs::create_dir(&directory).unwrap();
+    let mut case: serde_json::Value = serde_json::from_slice(
+        &fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/examples/event-hold.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    case["schedule"]["release"] = serde_json::json!({
+        "kind": "elapsed", "milliseconds": 20, "tolerance_ms": 500
+    });
+    case["expectations"][0]["event"] = serde_json::json!({
+        "actor": "driver", "kind": "test_driver_continue", "correlation_id": "request-1"
+    });
+    let case_path = directory.join("case.json");
+    fs::write(&case_path, serde_json::to_vec(&case).unwrap()).unwrap();
+    let output_path = directory.join("output");
+    let output = Command::new(env!("CARGO_BIN_EXE_rtjam-regression-runner"))
+        .arg("fixture-self-test")
+        .arg(&case_path)
+        .arg(&output_path)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["result"]["outcome"]["code"], "harness_error");
+    assert_eq!(result["result"]["cleanup"]["status"], "verified");
+    let journal = fs::read_to_string(output_path.join("journal.jsonl")).unwrap();
+    assert!(journal.contains("\"event_type\":\"terminal_result\""));
+    for name in ["journal.jsonl", "request.bin", "response.bin"] {
+        fs::remove_file(output_path.join(name)).unwrap();
+    }
+    fs::remove_dir(output_path).unwrap();
+    fs::remove_file(case_path).unwrap();
+    fs::remove_dir(directory).unwrap();
 }

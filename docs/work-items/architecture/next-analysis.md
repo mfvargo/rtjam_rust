@@ -43,31 +43,33 @@ from source is not a verified command until it has actually run successfully.
 
 ### Scheduling and ownership
 
-All cards are initially **pending**. A01-A13 have no required prerequisites:
+A01-A13 have no required prerequisites:
 each can read the existing code and scaffold independently. A14 requires their
 reports/results to reconcile the complete map. A15 requires A01 and A02. Its
 distribution decision is not a prerequisite for independent behavior/test-case
 planning, but should precede release packaging/update implementation and the
 final implementation recommendation in T11. Missing environment support is
-not a dependency on another card.
+not a dependency on another card. The current status of each card is shown
+below; an existing first-pass spec does not mean its card's done criteria were
+met.
 
-| ID | Narrow investigation | Assigned output | Prerequisites |
-| --- | --- | --- | --- |
-| A01 | Build/configuration/launch | Runtime spec, excluding test inventory | None |
-| A02 | Client lifecycle/audio backends | Sound spec: startup/callbacks | None |
-| A03 | Engine effects/input/monitoring | Sound spec: engine/effects/connection | None |
-| A04 | Shared mix/channel/buffer contracts | Mixing spec | None |
-| A05 | Packet/UDP compatibility | Transport spec: packet/socket contracts | None |
-| A06 | Audio timing/resources | Transport spec: timing/statistics | None |
-| A07 | Registration/chat/token lifecycle | Control spec: registration/chat | None |
-| A08 | Commands/status payloads | Control spec: commands/status | None |
-| A09 | Server membership/modes/tempo | Broadcast spec | None |
-| A10 | Recording framing/catalog | Recording spec: record/catalog/file framing | None |
-| A11 | Playback/seek/exports | Recording spec: playback/exports | None |
-| A12 | Hardware/overlay contracts | Hardware spec | None |
-| A13 | Safe test/build validation routing | Runtime spec: validation surfaces | None |
-| A14 | Integration/navigation evaluation | Top-level router and cross-spec reconciliation | A01-A13 |
-| A15 | Runtime packaging/distribution direction | New decision brief: native vs OCI/container options | A01, A02 |
+| ID | Narrow investigation | Assigned output | Prerequisites | Status |
+| --- | --- | --- | --- | --- |
+| A01 | Build/configuration/launch | Runtime spec, excluding test inventory | None | Pending: full card contract not reconciled |
+| A02 | Client lifecycle/audio backends | Sound spec: startup/callbacks | None | Pending: lifecycle/recovery criteria remain |
+| A03 | Engine effects/input/monitoring | Sound spec: engine/effects/connection | None | Pending: flow/mutation criteria remain |
+| A04 | Shared mix/channel/buffer contracts | Mixing spec | None | Pending: numeric and edge-case analysis remains |
+| A05 | Packet/UDP compatibility | Transport spec: packet/socket contracts | None | Pending: compatibility matrix remains |
+| A06 | Audio timing/resources | Transport spec: timing/statistics | None | Pending: timing/resource matrix remains |
+| A07 | Registration/chat/token lifecycle | Control spec: registration/chat | None | Pending: token/error-state analysis remains |
+| A08 | Commands/status payloads | Control spec: commands/status | None | Pending: exhaustive command/status matrices remain |
+| A09 | Server membership/modes/tempo | Broadcast spec | None | Pending: membership/mode tables remain |
+| A10 | Recording framing/catalog | Recording spec: record/catalog/file framing | None | Pending: framing/catalog analysis remains |
+| A11 | Playback/seek/exports | Recording spec: playback/exports | None | Pending: playback/export analysis remains |
+| A12 | Hardware/overlay contracts | Hardware spec | None | Pending: hardware/overlay contract tables remain |
+| A13 | Safe test/build validation routing | Runtime spec: validation surfaces | None | Pending: complete test-module inventory remains |
+| A14 | Integration/navigation evaluation | Top-level router and cross-spec reconciliation | A01-A13 | Partial: five navigation probes and path coverage recorded; dependent reconciliation remains |
+| A15 | Runtime packaging/distribution direction | New decision brief: native vs OCI/container options | A01, A02 | Pending: prerequisites and owner discussion remain |
 
 Shared-file cards own different sections. Serialize writes or merge isolated
 branches when the execution environment cannot safely edit disjoint sections
@@ -493,14 +495,42 @@ contract. Successful first-pass static checks covered:
 
 - 10 Markdown documents with consistent area templates and task-card structure.
 - 314 local links/anchors and 181 implementation-map symbol references.
-- Routes to all 53 tracked Rust files, including the build script.
-- A 785-word top-level index, below the 1,000-word integration target.
+- Routes to all 56 tracked Rust files, including the build script and runner tests.
+- An 805-word top-level router, below the 1,000-word integration target.
 - ASCII text, final newlines, whitespace, and documentation-only changes on `v2`.
-- Five documented route spot checks: pan, unit telemetry, silent-room playback,
-  seek/final-packet handling, and device-name scan selection.
 
-These checks establish path/symbol routing, not semantic completeness or
-measured agent efficiency. No application build, service connection, hardware
-exercise, token measurement, or lower-tier code-change trial is implied.
-A01-A15 remain pending; A14 records deeper integration results after the
-independent investigations are complete.
+### A14 navigation results
+
+The five read-only probes below were run against the router and owning specs.
+“Spec words” is the word count of each complete spec read; source counts are
+distinct files opened for that probe. No actual token measurement is available.
+
+| Probe | Router route, selected section(s), and spec words read | First owning source symbol | Source files opened | Ancillary reads and reason |
+| --- | --- | --- | --- | --- |
+| Change pan behavior | Router: mixer task; Mixing and buffering — “Gain, pan, and mute” (731 words) | `Fader::set` in `src/sound/fader.rs` | 1 | None |
+| Change unit telemetry fields | Router: sound command/telemetry task; Control plane — “Commands and status” (844 words) | `JamEngine::build_level_event` in `src/sound/jam_engine.rs` | 1 | None |
+| Investigate silent-room playback delivery | Router: server delivery task; Broadcast server — “Membership and packet handling” / “Separate and mixed mode” (703 words), then Recording and playback — “Playback” (737 words) | `audio_thread::run` in `src/server/audio_thread.rs` | 3: `audio_thread.rs`, `playback_thread.rs`, `playback_mixer.rs` | Recording/playback spec and its worker/mixer sources establish the downstream queue producer; output draining is gated by incoming packet handling in the audio worker. |
+| Investigate seek/final-packet handling | Router: recording/playback task; Recording and playback — “Playback” (737 words) | `PacketReader::seek_to` / `read_up_to` in `src/common/packet_stream.rs` | 3: `packet_stream.rs`, `playback_mixer.rs`, `playback_thread.rs` | None |
+| Change device-name scan selection | Router: sound command task; Control plane — “Commands and status” (844 words), then Sound client — “Startup and callbacks” (820 words) | `client::handle_websocket_messages` in `src/sound/client.rs` | 4: `client.rs`, `examples/rtjam_sound.rs`, `src/sound/param_message.rs`, `src/sound/alsa_thread.rs` | The second spec and three additional source files trace command IDs, CLI defaults, device-list output, config writes, and where selected names are opened. |
+
+All five probes reached an owning source within two area specs, with no
+unexplained source reads. The device-name probe requires both the command
+contract and the client/backend boundary; selection is written to config files,
+while `make_audio_config` reports the current input config and raw `aplay -l`
+output rather than implementing a separate device-selection policy.
+
+The documentation contains paths to all 56 tracked Rust files; an automated
+path check found no unreferenced `.rs` file. Product source under `src/`,
+`examples/`, `Cargo.toml`, `Makefile`, and `build.rs` is unchanged between
+`d8c81d1` and `f5ad3e1`. Commit `f5ad3e1` adds the separate, tracked regression
+runner package and its current-state spec. The runner is a descriptor validator
+only; `cargo test --offline` in its manifest directory passed 7 tests (5
+library, 2 CLI), with no product audio, ALSA, network-peer, or case-execution
+coverage.
+
+These results establish navigation and source-path coverage, not semantic
+completeness or measured agent efficiency. A01-A13 remain pending because
+their card-specific analysis criteria are not fulfilled by the first-pass
+specs. A14 is partial until those reports are reconciled; A15 remains pending
+on A01/A02 and owner input. No application build, service connection, hardware
+exercise, or lower-tier code-change trial is implied.

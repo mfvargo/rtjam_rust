@@ -17,7 +17,13 @@
   },
   "requires": ["http_response_hold_v1", "test_driver_events_v1"],
   "fixtures": [
-    {"kind": "http", "id": "api", "port": 0},
+    {
+      "kind": "http",
+      "id": "api",
+      "port": 0,
+      "request": {"method": "POST", "path": "/jamUnit", "body": "{}"},
+      "response": {"status": 200, "body": "{\"jamUnit\":{\"token\":\"synthetic\"}}"}
+    },
     {"kind": "test_driver", "id": "driver"}
   ],
   "readiness": [

@@ -1,11 +1,12 @@
-use rtjam_regression_runner::Case;
+use rtjam_regression_runner::{fixture_selftest, Case, ResultCode};
 use std::env;
 use std::fs;
+use std::path::Path;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
     match run() {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(error) => {
             eprintln!("{error}");
             ExitCode::FAILURE
@@ -13,21 +14,42 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> Result<(), String> {
+fn run() -> Result<ExitCode, String> {
     let mut args = env::args_os().skip(1);
-    let command = args.next();
-    let path = args.next();
-    if command.as_deref() != Some(std::ffi::OsStr::new("validate"))
-        || path.is_none()
-        || args.next().is_some()
-    {
-        return Err("usage: rtjam-regression-runner validate <case.json>".to_owned());
+    let command = args.next().ok_or("missing command")?;
+    let path = args.next().ok_or("missing case path")?;
+    let output = args.next();
+    if args.next().is_some() {
+        return Err("too many arguments".to_owned());
     }
-    let path = path.ok_or("missing case path")?;
+    if !matches!(
+        (command.to_str(), &output),
+        (Some("validate"), None) | (Some("fixture-self-test"), Some(_))
+    ) {
+        return Err("usage: rtjam-regression-runner validate <case.json> | fixture-self-test <case.json> <new-output-dir>".to_owned());
+    }
     let input = fs::read(&path)
         .map_err(|error| format!("cannot read {}: {error}", path.to_string_lossy()))?;
     let case =
         Case::from_json(&input).map_err(|error| format!("case validation failed: {error}"))?;
-    println!("validated case {} (not executed)", case.case_id());
-    Ok(())
+    match (command.to_str(), output) {
+        (Some("validate"), None) => {
+            println!("validated case {} (not executed)", case.case_id());
+            Ok(ExitCode::SUCCESS)
+        }
+        (Some("fixture-self-test"), Some(output)) => {
+            let result = fixture_selftest::run(&case, Path::new(&output))
+                .map_err(|error| format!("fixture self-test failed: {error}"))?;
+            println!(
+                "{}",
+                serde_json::json!({"scope": "fixture_self_test", "result": result})
+            );
+            Ok(if result.outcome.code == ResultCode::Passed {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
+        }
+        _ => Err("usage: rtjam-regression-runner validate <case.json> | fixture-self-test <case.json> <new-output-dir>".to_owned()),
+    }
 }

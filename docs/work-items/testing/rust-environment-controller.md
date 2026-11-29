@@ -66,8 +66,8 @@ suite-wide integration and release-gate authority.
 1. A versioned, validated case description and a single Rust
    runner/controller, initially exercised against the approved remote Docker
    host. Its default behavior is fail-closed and offline during test runs.
-2. Read-only preflight/diagnostics; authorized, explicitly scoped host
-   preparation; exclusive resource leasing; container lifecycle; supervised
+2. Read-only preflight/diagnostics; straightforward trusted-host preparation;
+   suite-level resource coordination; container lifecycle; supervised
    test-only ALSA clock and paired PCM fixtures; a journal and result.
 3. Case-defined, bounded timing/fault scheduling using both elapsed durations
    and observed-event release. Start with one local HTTP response-hold
@@ -77,7 +77,7 @@ suite-wide integration and release-gate authority.
    existing C probe on the same controlled environment before the C probe is
    retired. Retain the C probe and prior evidence until that comparison is
    reviewed.
-5. A small full-client vertical slice only after containment, a T01 reference
+5. A small full-client vertical slice only after environment setup, a T01 reference
    artifact, and the required T04/T06/T07 fixture interfaces exist. No
    reference/candidate parity claim follows from a fixture-only test.
 
@@ -111,8 +111,10 @@ Recommended implementation is one Rust package/CLI under the existing proposed
 `tools/client-regression/runner/` owner, with small modules and bounded
 subcommands such as `preflight`, `run`, `diagnose`, and `recover`. Names and
 wire formats are proposals until E01 settles them. Host and container worker
-modes may use the same binary, but their privilege and lifecycle boundaries
-remain explicit. Ship or stage only digest-verified test-owned artifacts;
+modes may use the same binary. A suite-scoped host controller may run with
+the privileges needed for Docker and the virtual timer; the host trusts the
+test. Avoid a separate security service or fine-grained privilege separation
+unless an actual deployment requires it. Ship or stage test-owned artifacts;
 do not expose the Docker socket, host user directories, credentials, or
 physical devices to the case container.
 
@@ -120,7 +122,7 @@ physical devices to the case container.
 | --- | --- |
 | Case model | One T02 versioned descriptor; domain fixtures supply typed capability/action definitions, not separate incompatible case formats. Reject unknown versions, unsupported actions, invalid references, contradictory budgets, and unsafe resources before host mutation. |
 | Supervisor | T02 owns lifecycle, container/process scope, deadlines, teardown, resource leases, and the sole terminal result. Worker and peer failures flow into it; fixtures do not independently declare a case pass. |
-| Host control | A narrow host-side boundary checks and leases the virtual card, clock and timer source; records prior state before changes; exposes only approved operations. Docker-daemon access itself is host-sensitive: keep it outside the test container and do not treat it as an unprivileged security boundary. |
+| Host control | A trusted, suite-scoped host controller coordinates the virtual card, clock and timer source, records state needed for cleanup, and reports failures. The container is disposable for the suite; do not expose the Docker socket or unrelated host resources. Docker shares the host kernel. |
 | Fixture adapters | T04/T06/T07 implement their own local protocol and signal operations; the controller starts them, checks readiness, dispatches declared actions, and records their events. Extend by adding typed capabilities with a version and tests, not arbitrary descriptor-provided shell commands. |
 | Scheduler | One scheduler consumes the T02 event stream, arms actions, observes deadlines, and sends bounded requests to fixture owners. It does not duplicate their networking, audio or protocol implementations. |
 | Journal/evidence | One append-only event vocabulary and run manifest, with controller-assigned sequence/monotonic receipt timestamps, source clock identity/timestamps when available, UTC for correlation, raw blob references/digests, artifact identity, outcomes, and cleanup evidence. Do not compare timestamps across clock domains without a defined mapping. Preserve errors and first failures. |
@@ -246,37 +248,27 @@ make a timeout happen. Synthetic-time component tests and any process clock
 seam are separate, explicitly authorized tiers and do not replace real-time
 confirmation.
 
-## Shared-host safety and recovery
+## Trusted-host lifecycle and recovery
 
 - Resolve test-only `Loopback`/`Dummy` identities and actual device nodes;
-  verify permissions, PCM ownership, clock settings and timer source. Never
-  select a physical card by index assumption. A preflight observation alone is
-  not a lease.
-- Serialize use of shared host timer and PCM resources with a host-wide lease
-  for cooperating controllers, plus actual device/owner checks. Non-cooperating
-  processes can still interfere: detect and fail/quarantine rather than claim
-  the lease prevents them. Keep one client at a time until independent
-  ownership is demonstrated.
-- Separate provisioning, including approved module loading, from offline
-  execution. Record prior state and a durable recovery intent **before**
-  mutation, owned container/process IDs, resources and image identity. Restore
-  only state owned by the run, verify the result, and preserve the original
-  failure as well as any `cleanup_failure`.
-- Specify startup recovery for controller death, lost connection, and host
-  restart: inspect recorded ownership and state, safely stop only run-owned
-  resources, reconcile or restore only when safe, otherwise quarantine and
-  require operator intervention. Neither Rust destructors nor a shell trap
-  run after every possible crash. Test failure paths and never unload a module
-  or alter an unrelated service merely to achieve cleanup.
-- Before any client process test, verify network and host-resource containment:
-  no external IPv4/IPv6 route or DNS forwarding, only controlled local peers,
-  no Docker socket or host user/physical-device mounts, and bounded whole-tree
-  teardown. Use local negative controls; do not contact external services.
-  `--network none` alone does not establish all of these conditions.
-- A fresh container is not a fresh host kernel. Define and prove the reset
-  contract for files, process trees, sockets, PCM handles, timer source, clock,
-  and ownership. If any state is uncertain, block reuse; do not silently
-  downgrade the original VM isolation requirement.
+  check the clock and timer source, and avoid assuming card indices. The host
+  has no audio workload to protect.
+- Coordinate cooperating suites so they do not contend for the same virtual
+  PCM and timer. Record enough state to identify a stale suite and restore the
+  timer after interruption; report unresolved cleanup rather than silently
+  reusing a broken environment. Do not design around hostile tests or
+  non-cooperating audio workloads.
+- Separate initial module provisioning from suite execution. Stop the
+  suite-owned container and clock, restore the timer, and retain the original
+  failure alongside any cleanup failure. On a crash, inspect the retained
+  state and perform or instruct recovery before the next suite.
+- Keep tests offline by default and attach only the virtual devices and files
+  needed by the suite; do not mount host user directories, physical devices or
+  the Docker socket. The container is trusted and may be writable and remain
+  alive for the suite. Verify cleanup and reset between cases as needed rather
+  than assuming a fresh container for each case.
+- Docker does not reset the shared host kernel. Explicitly reset or check the
+  host-global timer and virtual PCM state required for repeatable tests.
 
 ## Extensibility and broader use cases
 
@@ -308,17 +300,44 @@ These are scoped tasks for implementation agents. Do not start a dependent
 task until its listed prerequisites are available; tasks may report `blocked`
 with evidence rather than inventing a capability.
 
-**Progress:** E01 has a standalone Rust package, two validated example case
-descriptors, initial HTTP/driver vocabulary and the T02 result codes. It remains
-open: extend the schema for the real peer, audio, client readiness, evidence,
-resource and oracle contracts as their owners define them, and integrate
-artifact/capability verification before execution. Static validation alone is
-not environment preflight. E02–E08 have not been implemented.
+**Progress:** E01 has a standalone Rust package, validated example descriptors,
+literal HTTP scripts and the T02 result codes. E02 has a cooperative
+file-lease/recovery-intent primitive and read-only audio inspection, but no host
+controller or recovery procedure. E03 has scheduler, journal and raw-evidence
+primitives wired into a fixture-only self-test, but no complete supervisor.
+E04 has a Rust parameter probe and
+sequence verifier, but no Rust streaming/clock port or host comparison. E05
+has a narrow local scripted HTTP peer and case-driven adapter, with tests for
+duration release, driver-event release and missing-event cleanup. The CLI
+self-test runs a synthetic client and simulated driver, not the product; the
+general case runner and complete T04 interface do not exist. See the
+[current-state contract](../../architecture/client-regression-runner.md).
+None of E01–E05 is complete; E06–E08 remain unimplemented.
+
+On 2026-11-29, a device-free, network-disabled, read-only Docker container on
+`genie1` ran 22 runner-library and four peer tests successfully (container
+exit status 0). It had no mounted host paths or exposed devices, used an
+unprivileged user, and dropped all capabilities. Its temporary container and
+image were removed and the loopback timer remained unchanged. This tests the
+library primitives and local loopback peer only; it is not E02 containment
+acceptance, an ALSA probe comparison, or a client parity result. The retained
+session log has SHA-256
+`7ee3446e6b5fc7ccaed62b2480ca7b694303a8caa3a46c144c39ff13bde91f20`.
+
+A later fixture-only run on the same host passed both example cases in a fresh
+device-free, network-disabled, unprivileged container with no host mounts or
+capabilities and a **writable** container filesystem. The container exited 0
+and was removed; the host timer remained empty. The 2,500 ms duration case
+measured 2,681.148 ms between peer source events (within its 250 ms tolerance);
+raw wire evidence digests and terminal cleanup were independently checked.
+The session log SHA-256 is
+`d1cfc526e4afa592ffb814662829087113f760f3396d56e3114da4caf250b57f`.
+This does not establish E02 isolation/recovery, ALSA parity or client behavior.
 
 | ID / prerequisites | Work and target | Done when |
 | --- | --- | --- |
 | E01 — none | Define the T02 case schema, capability/action/event vocabulary, result contract and validation in the runner package. Document exact paths and ownership. | Valid duration and event-release examples parse; unknown versions/actions, missing deadlines, bad references, unsafe resources and impossible schedules fail before mutation. The schema expresses a reference/candidate role without using candidate code as its oracle. |
-| E02 — E01 | Implement the shared-host/container lifecycle, lease, preflight, durable recovery record and narrow privileged boundary. Do not alter unrelated host services. | Two competing cooperating controllers cannot own the same audio/timer lease; collision and indeterminate state fail closed. Local isolation negative controls, forced container/process cleanup, timer restoration, failure reporting and recovery/quarantine are exercised without external traffic or host user/physical-device exposure. Do not claim a container reset resets the host kernel. |
+| E02 — E01 | Implement the trusted-host, suite-scoped container lifecycle, resource coordination, preflight and practical interruption recovery. | Cooperating suites do not simultaneously use the same audio/timer resources; test normal cleanup, interruption recovery, timer restoration and error reporting. Tests are offline by default and the container is not given unrelated host resources. A container reset is not a host-kernel reset. |
 | E03 — E01 | Implement T02's single journal, typed event correlation and duration/event-release scheduler; fixture actions use owner-provided interfaces. | Tests cover pre-arm ordering, early/duplicate/missing events, event/deadline races, cancellation, actor failure and cleanup. Actual monotonic trigger/release timing and declared tolerance are recorded; expected client timeouts remain distinct from supervisor `case_timeout`. Every failure retains a terminal result and raw evidence reference. |
 | E04 — E01, E02, E03 | Port parameter, clock, feeder/recorder and verification behavior to Rust; keep the C spike temporarily for comparison. | Reconcile exact versus `_near` setters and blocking/mmap distinctions with the actual client binding. On the approved host, compare C and Rust requested/negotiated parameters, both cables, swapped markers and silence, clock health, raw captures and cleanup from two fresh containers. Verify distinct nonconstant channel sequences can expose swaps, gaps and duplicates; deliberately corrupted inputs fail. Preserve earlier failures and do not interpret a successful capture as a successful failed run. |
 | E05 — E01, E03; minimal T04 peer available | Integrate a local HTTP hold/release and a synthetic event-driven release through T04's peer contract. No production service or duplicate peer stack. | The fixture is armed before the request, proves the hold, releases after the declared duration or correlated event, and records actual ordering/timing. Cover missing events, timeout and teardown. No fixture-level pass is reported as client parity. |
@@ -326,10 +345,10 @@ not environment preflight. E02–E08 have not been implemented.
 | E07 — E02, E03, E04 | Add read-only `diagnose` reporting and explicitly opt-in active audio self-tests to the controller CLI. | Human and machine-readable reports identify actual capabilities, versions, device/clock state, PCM parameters, timing, errors and cleanup. Default inspection does not mutate host state; active tests require declared test-only resources and report their side effects. Trace limits and dropped events are visible. |
 | E08 — E02–E06 | Establish longer audio/clock continuity and suite integration; coordinate T10 soak and additional adapters separately. | Clock monitoring and teardown work beyond the spike's 20-second limit. A bounded sustained test reports timing/PCM failures without retries; the planned T10 soak is separately executed or explicitly blocked. Release-gate cases require at least five planned unchanged-reference self-replays and independently tested comparators before candidate comparison. |
 
-E02 may use a small privileged helper or approved host service, but its exact
-mechanism must be selected and reviewed during implementation; a host-wide
-lock is cooperative, not proof against arbitrary other host users. E05/E06
-have external peer/artifact prerequisites and must not fabricate them.
+E02 may use one on-demand suite supervisor with the host privileges it needs;
+no separate privileged service is required. A lock coordinates cooperating
+suites, not arbitrary host users. E05/E06 have external peer/artifact
+prerequisites and must not fabricate them.
 
 ## Completion
 

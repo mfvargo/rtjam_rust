@@ -93,13 +93,16 @@ proof of audio behavior.
 
 The stages below are ordered by prerequisites and risk. Independent R1 fixture
 work may proceed in parallel once its inputs are pinned; process cases require
-T02 isolation. Proposed paths are not present in the repository and must be
-created only when implementation is authorized.
+proven isolation. Some audio spike tooling now exists at the proposed path;
+the complete runner and client suite remain unimplemented.
 
 The standalone [VM/ALSA feasibility spike](vm-alsa-feasibility-spike.md)
 combines the stage 1 containment preflight and stage 3 two-cable proof. It can
 proceed without waiting for the peer implementation, but it does not replace
-the complete runner or client regression slice.
+the complete runner or client regression slice. The owner selected shared-host
+Docker for the spike; VM-specific assumptions in the historical T02/T07
+handoffs and stages below need an explicit container/host redesign before
+their isolation gates can pass.
 
 | Stage | Work items and proposed paths | Prerequisites / exit criteria |
 | --- | --- | --- |
@@ -143,10 +146,11 @@ expectations separately from captured reference facts.
 - **Reference inputs:** no exact dependency lock, `pedal-board` revision,
   native build image, reference executable, or offline build is present yet.
   T01 capture is a hard prerequisite for frozen behavioral oracles.
-- **VM/audio capability:** `snd-aloop`, paired cable isolation, PCM negotiation,
-  privileges, and deterministic fault injection have not been tested in the
-  dedicated VM. T07 owns feasibility and must report unsupported cases as
-  blocked or propose a narrowly scoped seam for owner approval.
+- **Isolation/audio capability:** the [spike](vm-alsa-feasibility-spike.md)
+  records successful short virtual-clock marker and silence windows, alongside
+  prior jiffies-timer failures. Container containment, host-state reset,
+  ownership, longer-term audio stability and fault injection remain unproven;
+  unsupported cases stay blocked or require an approved alternative.
 - **External WebSocket contract:** the other service repository remains
   unavailable. T04 fixtures characterize the current Rust client only; record
   external differences when evidence becomes available without making that

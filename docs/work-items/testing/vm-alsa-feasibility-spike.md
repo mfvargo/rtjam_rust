@@ -2,10 +2,10 @@
 
 ## Status and goal
 
-**Pending:** implement and run a bounded feasibility spike for the
-[client regression suite](client-regression.md). Establish whether a dedicated,
-resettable Linux VM can safely contain test execution and provide two
-independent ALSA loopback paths matching the client's real PCM requirements.
+**In progress:** implement and run a bounded feasibility spike for the
+[client regression suite](client-regression.md). Establish whether the chosen
+test environment can safely contain execution and provide two independent ALSA
+loopback paths matching the client's real PCM requirements.
 Produce repeatable probes and evidence the future runner can consume.
 
 This work combines the relevant isolation preflight and cleanup requirements
@@ -13,6 +13,225 @@ from [T02](../archive/testing/client-test-runner.md#preflight-and-reproducibilit
 with the paired-loopback experiment from
 [T07](../archive/testing/client-alsa-cases.md#dedicated-vm-feasibility-experiment).
 It is not a claim that either design has already been implemented or proven.
+
+## Execution direction and initial observations
+
+The owner selected Docker on the shared `genie1` host for this spike, with
+test ownership of its audio resources. The VM-specific procedure below is the
+original proposal, not an instruction to alter or provision a VM; it needs to
+be revised for the chosen container/host boundary before the isolation gate
+can be evaluated. A container shares the host kernel and cannot reset
+host-level ALSA state by being recreated.
+
+On 2026-11-29, read-only inspection found the `genie1` Docker context available
+and its host running Debian 13 with kernel `6.12.96+deb13-amd64`. The
+`snd-aloop` module was available but not loaded; it was loaded with owner
+approval and left loaded. The resulting virtual `Loopback` card was index 1,
+with devices 0 and 1 each advertising eight playback and capture substreams.
+An existing HDA controller is also listed; it must not be used by the spike.
+The host `wireplumber` process had the virtual card's control node open; no
+PCM node owners were observed by the unprivileged check. This does not prove
+exclusive ownership or prevent later contention. The owner reports that the
+headless host has no audio needs and that `wireplumber` passively monitors
+through PipeWire.
+
+The owner chose to leave `wireplumber` running and detect interference. A
+network-disabled, read-only container ran as an unprivileged user with all
+capabilities dropped and only the five loopback control/PCM nodes exposed.
+Those nodes were visible with audio-group permissions. The existing
+`rtjam-app:latest` image lacked the ALSA development package according to
+`pkg-config`, so a separate probe image was built.
+
+The [parameter probe](../../../tools/client-regression/alsa/probe/pcm-parameters.c)
+opened and configured all four proposed endpoints simultaneously in restricted
+fresh containers, both by numeric card index and by `Loopback` name. The
+container could not read `/proc/asound/cards`, but name-based opens succeeded
+with the virtual control node exposed. Each opening was nonblocking; this
+does not establish the behavior of the client's blocking opens. The two
+named-device runs negotiated:
+
+| Endpoint | Access | Rate | Channels / format | Buffer / period | Start threshold / avail-min |
+| --- | --- | --- | --- | --- | --- |
+| Feeder | RW interleaved | 48000 | 2 / S16_LE | 512 / 128 | 1 / 128 |
+| Client capture | RW interleaved | 48000 | 2 / S16_LE | 256 / 128 | 1 / 128 |
+| Client playback | mmap interleaved | 48000 | 2 / S16_LE | 512 / 128 | 384 / 128 |
+| Recorder | RW interleaved | 48000 | 2 / S16_LE | 256 / 128 | 1 / 128 |
+
+These are observed settings, not proof of streaming or data isolation. The
+probe rejected missing arguments and reported a missing loopback device.
+After the repeated run, an unprivileged `fuser` check observed no PCM owners;
+`wireplumber` still held the control node. The image ID was
+`sha256:9f277b506386c8a6c5378a715741b5400652477db526007095c47c4c331c2a18`.
+The session's retained output for the repeat had SHA-256
+`ae1c132cc5638737a56e3c6a0330023a4ff88ffe14b7e0800984a0a68ea75324`.
+
+No cable, parameter-negotiation, full containment, or reset gate has passed
+yet. The recorded card index is an observation, not a stable configuration.
+Demonstrate resource ownership and detect interference without changing
+unrelated services. Design and verify container isolation, teardown and ALSA
+reset independently of VM snapshots.
+
+### Reproducing the parameter-only probe
+
+The [Dockerfile](../../../tools/client-regression/alsa/probe/Dockerfile) builds
+the probe independently of the product. Image provisioning requires package
+repository access; test execution uses `--network none`. Build from the
+repository root:
+
+```sh
+docker --context genie1 build --tag rtjam-alsa-probe:spike tools/client-regression/alsa/probe
+```
+
+Before each run, resolve the `Loopback` card on the host, inspect its virtual
+nodes and group ownership, and check for competing PCM users. The following
+example is specific to the observed card index 1 and group ID 29; do not run
+it unchanged if either has changed. It must not expose the HDA card. A
+successful exit means all endpoints were configured and closed; compare the
+printed negotiated values with the case requirements separately. It does not
+test sample flow.
+
+```sh
+docker --context genie1 run --rm --name rtjam-alsa-param-probe \
+  --pull never --network none --read-only --user 65534:65534 \
+  --group-add 29 --cap-drop ALL --security-opt no-new-privileges \
+  --pids-limit 32 --memory 128m \
+  --device /dev/snd/controlC1 \
+  --device /dev/snd/pcmC1D0c --device /dev/snd/pcmC1D0p \
+  --device /dev/snd/pcmC1D1c --device /dev/snd/pcmC1D1p \
+  rtjam-alsa-probe:spike \
+  hw:Loopback,0,0 hw:Loopback,1,0 hw:Loopback,1,1 hw:Loopback,0,1
+```
+
+Afterward, verify the specific container is gone and the PCM nodes have no
+owners. A future runner needs bounded cleanup and stronger ownership checks;
+an unprivileged `fuser` observation alone is not proof of exclusivity.
+
+### Initial streaming experiments
+
+The [streaming probe](../../../tools/client-regression/alsa/probe/pcm-stream.c)
+uses simultaneous independent feeder and playback writers with capture
+readers. It checks literal stereo markers, retains captured native-endian
+samples as hex, and reports the first PCM error without recovery or retries.
+It is a probe, not the client or a finished regression oracle.
+
+The first marker attempt received partial correct samples on both cables but
+failed with `EPIPE` while waiting on the recorder. A separate diagnostic
+attempt with timestamped operations also received partial correct samples but
+failed with `EPIPE` on the feeder. Both attempts exited nonzero; neither
+establishes a successful capture window or cable independence. The respective
+raw log SHA-256 digests are
+`3594192b67ca2add7f02be1d36419679e66e70ca8f4223a8641d0a5e01b56fc5`
+and `852570cd87075f9bd3a094c48c9d405c6123062782403e27bcb8ecef4e06e41b`.
+The diagnostic image ID was
+`sha256:8496c2c198392d1e7078aa225efc147918ba095771a28667165b65e8f1ff785a`.
+No PCM owners were observed by unprivileged checks afterward.
+
+The host uses `CONFIG_HZ=250` and the loopback module's default jiffies timer;
+the system timer reports 4 ms resolution. A 128-frame period at 48 kHz is
+about 2.67 ms, so timing is a plausible contributor, not a proven root cause.
+The first probe also used small fixture-side buffers, even though only the
+client-side buffers must match the product. Investigate fixture buffering and
+startup separately without changing client parameters or concealing failures.
+
+A separate owner-approved experiment increased only the feeder and recorder
+buffers to 2048 frames. Client capture and playback remained at 256 and 512
+frames, respectively. The recorder captured 512 expected frames and client
+capture received 384 expected frames before client playback failed with
+`EPIPE`; this experiment also exited nonzero. Its diagnostic trace includes
+playback wait intervals of approximately 8 and 12 ms. These observations do
+not isolate the cause or establish that a larger fixture buffer fixes the
+client-side timing issue. The raw log SHA-256 is
+`9a52497f5beaf942bbe133260659bf97f50930ba24d9a80eb9f7f7e8797f1b8a`,
+and the image ID is
+`sha256:acbeb4bfc53112ded510708edf8e839654fc9c795c6ee9fcdf5607110277bfbe`.
+The container exited and no loopback PCM owners were observed by an
+unprivileged check afterward. Marker swapping, silence controls, fault
+controls, and repeatability remain unproven.
+
+To reproduce the larger-fixture experiment, apply the same host identity,
+permissions, ownership, and teardown checks as the parameter probe. In the
+example command above, add `--entrypoint /usr/local/bin/pcm-stream` before the
+image name and append `markers` after the four PCM names. The supported
+phases also include `swapped`, `silence-a`, and `silence-b`.
+Capture the complete output and exit status; each capture line includes raw
+S16 native-endian interleaved sample bytes encoded as hex. The probe's
+10-second internal deadline does not replace a supervisor's outer watchdog
+and explicit container cleanup.
+
+### Virtual-clock investigation
+
+The host provides `snd-dummy` with an `hrtimer` parameter and has
+`CONFIG_HIGH_RES_TIMERS=y`; `snd-dummy` was not loaded during the read-only
+inspection. The loopback card's `/proc/asound/card1/timer_source` is writable
+by root and was empty, selecting the default timer. The module parameter's
+`modinfo` description describes a PCM sound-card timer source; do not assume
+the newer driver's direct `hrtimer` option exists on this kernel.
+
+Upstream Linux 6.12's [dummy driver](https://github.com/torvalds/linux/blob/v6.12/sound/drivers/dummy.c)
+has a high-resolution PCM timer, while its
+[loopback driver](https://github.com/torvalds/linux/blob/v6.12/sound/drivers/aloop.c)
+can use a PCM timer source and checks that timer resolution matches the PCM
+period. These source observations motivate, but do not prove, a possible
+experiment: run a 48 kHz, 128-frame virtual dummy PCM as a clock, point the
+loopback card at its PCM timer, and repeat the streaming probe. Confirm the
+host's actual driver behavior, clock lifetime, loopback negotiation and
+cleanup, and ensure the clock cannot silently stop or underrun.
+
+With owner approval, `snd-dummy` was loaded with `hrtimer=1`. The
+[controller](../../../tools/client-regression/alsa/probe/run-virtual-clock.sh)
+temporarily selects `hw:Dummy,0,0` as the loopback timer, runs an unprivileged,
+network-disabled container with only the virtual nodes, and attempts to
+restore the original timer and check PCM ownership on exit. An intentional
+container-start failure confirmed restoration on that error path. This does
+not prove cleanup after a host crash, forced controller termination, or loss
+of access; preflight must fail closed if the source is unexpectedly set.
+Both virtual modules remain loaded.
+
+The virtual-clock probe ran the `markers`, `swapped`, `silence-a`, and
+`silence-b` phases twice, each in a fresh container. Each endpoint captured
+512 frames matching the literal stereo pattern or silence; the clock was
+running and progressed, and the controller reported timer restoration and no
+PCM owners after each attempt. The independent
+[capture verifier](../../../tools/client-regression/alsa/probe/verify-captures.mjs)
+checked all 16 raw S16_LE windows and rejected a deliberately corrupted
+capture. Earlier jiffies-timer failures remain separate evidence.
+
+These are short windows on the same host, not fresh kernel resets, a long-run
+stability test, or a full suite isolation proof. The probe discards initial
+silence while aligning non-silent markers; constant sample values cannot prove
+frame ordering or detect missing or duplicated identical frames. The first run
+used image
+`sha256:415a9a6e4b6ff8181f6e169d6cc1c99ea920a3a3d8f9bf2f1e6d9bbc27250227`;
+the retained evidence bundle has SHA-256
+`0f1f4a356bdb10db24e29497930a9edaaf40b80f262b5e8e81a371de49993b26`.
+Startup-order variations, competing opens, forced process-tree teardown,
+reset semantics, longer-duration stability, and the full containment gate
+remain open.
+
+To reproduce one phase, first ensure the two virtual modules are available,
+the dummy `hrtimer` is enabled, and no other work uses the virtual PCMs. Build
+the image using the command above and record its image ID. The controller
+requires remote Docker access and noninteractive `sudo -A` for PCM ownership
+checks and temporary timer changes:
+
+```sh
+ssh genie1-docker 'bash -s -- IMAGE_SHA256 markers' \
+  < tools/client-regression/alsa/probe/run-virtual-clock.sh
+```
+
+Replace `IMAGE_SHA256` with the actual `sha256:...` image ID, save the entire
+output and exit status, and verify restoration independently. Run the other
+three phases separately. On a little-endian host, validate each saved log with
+`node tools/client-regression/alsa/probe/verify-captures.mjs PHASE LOG`.
+
+[ALSA's file and null plugins](https://www.alsa-project.org/alsa-doc/alsa-lib/pcm_plugins.html)
+are userspace-only candidates for supplemental tests; their mmap and timing
+behavior remain unverified. The
+[virtualalsa/pcmtest driver](https://github.com/ivanorlov2206/virtualalsa)
+offers pattern generation and fault injection but documents restrictions that
+make it unsuitable to assume as a substitute for the stereo cable proof.
+
+## Original VM proposal
 
 ## Scope and boundaries
 

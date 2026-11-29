@@ -96,6 +96,11 @@ unbounded tolerance. No absolute latency SLA is invented in this first pass.
 
 ## Recommended dedicated environment
 
+The owner selected shared-host Docker for the active
+[feasibility spike](vm-alsa-feasibility-spike.md). The VM topology below is
+the original proposal; its isolation guarantees and reset contract must be
+reassessed for the shared-kernel environment before any client suite run.
+
 Use an immutable Linux test VM as the reference execution environment. It gives
 the suite its own kernel, virtual audio devices, network, filesystem, and clock.
 A container can host services or fast cases inside it; a generic container on a

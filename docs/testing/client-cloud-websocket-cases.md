@@ -308,6 +308,8 @@ When the other WebSocket codebase is available:
   isolation, deadlines, and journal.
 - [T03 CLI/config/admin cases](client-config-admin-cases.md): benign external
   command paths that may serve as WebSocket relay probes.
+- [T05 command/status cases](client-command-status-cases.md): independently
+  authored incoming command fixtures and outgoing status oracles.
 - [Control-plane spec](../architecture/control-plane.md): transport owner map.
 - [Planning tasks](client-regression-planning.md): T04 handoff and T10/T11
   integration.

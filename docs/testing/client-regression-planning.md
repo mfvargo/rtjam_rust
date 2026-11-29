@@ -5,8 +5,8 @@
 Expand the [architecture](client-regression.md) and
 [coverage map](client-regression-coverage.md) into implementation-ready,
 independently executable work items. These tasks produce plans and case specifications, not test code, environment
-provisioning, or product refactors. T01-T04's planning documents are complete;
-T05-T11 remain pending. A planning task is done when its handoff doc exists
+provisioning, or product refactors. T01-T05's planning documents are complete;
+T06-T11 remain pending. A planning task is done when its handoff doc exists
 and passes its validation criteria, not when the suite described there has
 been executed.
 
@@ -71,7 +71,7 @@ Common acceptance rules:
 | T02 | Isolated supervisor/environment | [client-test-runner.md](client-test-runner.md) | None | Complete |
 | T03 | CLI/settings/admin cases | [client-config-admin-cases.md](client-config-admin-cases.md) | None | Complete |
 | T04 | Local HTTP/WebSocket peers | [client-cloud-websocket-cases.md](client-cloud-websocket-cases.md) | None | Complete |
-| T05 | Command/status inventory | `client-command-status-cases.md` | None | Pending |
+| T05 | Command/status inventory | [client-command-status-cases.md](client-command-status-cases.md) | None | Complete |
 | T06 | Local UDP/room/client cases | `client-udp-cases.md` | None | Pending |
 | T07 | Virtual ALSA/PCM faults | `client-alsa-cases.md` | None | Pending |
 | T08 | Signals/mix/pedals/tuners/click | `client-signal-cases.md` | None | Pending |

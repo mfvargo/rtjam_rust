@@ -24,6 +24,7 @@ distribution is tracked separately in [A15](../architecture/next-analysis.md#a15
 | VM isolation, per-case resources, runner lifecycle, and observation journal | [Runner design](client-test-runner.md) |
 | CLI, settings, and safe administrative behavior cases | [CLI/config/admin plan](client-config-admin-cases.md) |
 | Local registration, service ping, WebSocket envelopes, and reconnect/fault cases | [Cloud/WebSocket cases](client-cloud-websocket-cases.md) |
+| Sound command IDs, decoding/routes, and unit status schemas | [Command/status cases](client-command-status-cases.md) |
 | Broad feature/failure coverage and source owners | [Coverage map](client-regression-coverage.md) |
 | Handing off detailed design to narrower agents | [Planning tasks](client-regression-planning.md) |
 | What the client currently does | [Sound client](../architecture/sound-client.md) |

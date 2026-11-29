@@ -61,9 +61,13 @@ existing does not imply a dispatcher implements its behavior.
 | Room status | Server/audio/playback producers | Recording/playback/catalog status, mode/tempo/latency, and packet statistics; speaker `RoomChatRobot` for chat status |
 
 Numeric enum ordering, including deprecated entries, is an external contract.
-The complete ID/argument/support matrix is deliberately deferred, not guessed.
-The client also has administrative process/file/command-execution routes;
-investigation must document their actual effects without executing them.
+The [T05 command/status plan](../testing/client-command-status-cases.md)
+provides a source-derived inventory of every sound `JamParam` and its current
+route; it is not evidence of the external UI's intended contract or a runtime
+parity result. The broadcast command family remains a separate A08
+investigation. The client also has administrative process/file/command-
+execution routes; their safe external cases are in
+[T03](../testing/client-config-admin-cases.md).
 
 ## Change guidance
 
@@ -111,3 +115,6 @@ command families and the emitted status shapes.
 - [Hardware control](hardware-control.md): hardware-message effects.
 - [Client cloud/WebSocket cases](../testing/client-cloud-websocket-cases.md):
   hermetic local-peer cases based on the Rust client's observed wire behavior.
+- [Client command/status cases](../testing/client-command-status-cases.md):
+  source-derived sound ID inventory and telemetry observations; not an external
+  service contract.

@@ -35,9 +35,25 @@ fn run() -> Result<ExitCode, String> {
     match (command.to_str(), output) {
         (Some("validate"), None) => {
             println!("validated case {} (not executed)", case.case_id());
+            let blockers = case.execution_blockers();
+            if !blockers.is_empty() {
+                println!("execution blocked: {}", blockers.join("; "));
+            }
             Ok(ExitCode::SUCCESS)
         }
         (Some("fixture-self-test"), Some(output)) => {
+            let blockers = case.execution_blockers();
+            if !blockers.is_empty() {
+                println!("{}", serde_json::json!({
+                    "scope": "fixture_self_test",
+                    "result": {
+                        "outcome": {"code": "blocked", "reason": blockers.join("; ")},
+                        "prior_outcome": null,
+                        "cleanup": {"status": "not_allocated"}
+                    }
+                }));
+                return Ok(ExitCode::from(2));
+            }
             let result = fixture_selftest::run(&case, Path::new(&output))
                 .map_err(|error| format!("fixture self-test failed: {error}"))?;
             println!(

@@ -37,6 +37,13 @@ impl Failure {
 
 /// Exercise the local fixture with a synthetic client, not the product.
 pub fn run(case: &Case, output: &Path) -> io::Result<TerminalResult> {
+    let blockers = case.execution_blockers();
+    if !blockers.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!("blocked: {}", blockers.join("; ")),
+        ));
+    }
     let source_clock_start = Instant::now();
     fs::DirBuilder::new().mode(0o700).create(output)?;
     let mut journal = Journal::create(
@@ -46,19 +53,6 @@ pub fn run(case: &Case, output: &Path) -> io::Result<TerminalResult> {
         &case.attempt_id,
     )?;
     let Action::HoldHttpResponse { actor, .. } = &case.schedule.arm;
-    if case
-        .fixtures
-        .iter()
-        .any(|fixture| matches!(fixture, Fixture::Http { id, .. } if id != actor))
-    {
-        return journal.finish(
-            Outcome {
-                code: ResultCode::Blocked,
-                reason: "fixture self-test supports only one HTTP fixture".to_owned(),
-            },
-            Cleanup::NotAllocated,
-        );
-    }
     let fixture = match HttpFixture::from_case(case) {
         Ok(fixture) => fixture,
         Err(error) => {
@@ -209,6 +203,7 @@ fn exercise(
                 actor: id.clone(),
                 kind: EventKind::TestDriverReady,
                 correlation_id: None,
+                peer_actor: None,
             };
             journal
                 .record(id, "test_driver_ready", &json!({}))

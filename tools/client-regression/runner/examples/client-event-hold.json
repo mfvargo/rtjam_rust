@@ -1,0 +1,125 @@
+{
+  "schema_version": 1,
+  "case_id": "client-event-hold",
+  "attempt_id": "example-1",
+  "area": "client",
+  "tier": "R3",
+  "priority": "P1",
+  "artifact": {
+    "role": "reference",
+    "manifest_sha256": "1f86dac708deb62264c04d327629a0efef00ae00100e448dbedbdc1bd44a0145"
+  },
+  "environment": {
+    "image_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "network": "loopback_only",
+    "filesystem": "case_owned",
+    "synthetic_mac": "02:00:00:00:00:01"
+  },
+  "requires": [
+    "http_response_hold_v1",
+    "http_json_matching_v1",
+    "local_actors_v1",
+    "rtjam_client_v1",
+    "virtual_audio_v1",
+    "websocket_peer_v1"
+  ],
+  "fixtures": [
+    {
+      "kind": "http",
+      "id": "api",
+      "port": 0,
+      "request": {
+        "method": "POST",
+        "path": "/api/1/jamUnit",
+        "body_match": "json",
+        "body": "{\"token\":\"\",\"lanIp\":\"10.0.0.0\",\"macAddress\":\"02:00:00:00:00:01\",\"gitHash\":\"d8c81d1d99d1fbc640a17083be01d3a322ea5757\",\"canTalkOnWebsocket\":\"true\"}"
+      },
+      "response": {"status": 200, "body": "{\"jamUnit\":{\"token\":\"synthetic\"}}"}
+    },
+    {
+      "kind": "websocket",
+      "id": "ws",
+      "port": 0,
+      "path": "/primus",
+      "messages": [
+        {"id": "release-ready", "direction": "received", "peer_actor": "peer", "payload": "continue"}
+      ]
+    },
+    {
+      "kind": "audio",
+      "id": "audio",
+      "feeder_pcm": "hw:Loopback,0,0",
+      "recorder_pcm": "hw:Loopback,0,1",
+      "capture_id": "capture-1",
+      "capture_frames": 512,
+      "input": {"kind": "sequence", "cable": "a", "first_frame": 0}
+    }
+  ],
+  "actors": [
+    {
+      "id": "client",
+      "role": "client",
+      "implementation": {
+        "kind": "rtjam_sound",
+        "manifest_sha256": "1f86dac708deb62264c04d327629a0efef00ae00100e448dbedbdc1bd44a0145"
+      },
+      "readiness": [{"actor": "api", "kind": "http_request_received", "correlation_id": "registration-1"}],
+      "client": {
+        "working_directory": "client",
+        "api": {"actor": "api", "endpoint": "http"},
+        "api_base_path": "/api/1/",
+        "websocket": {"actor": "ws", "endpoint": "websocket"},
+        "websocket_path": "/primus",
+        "no_loopback": false,
+        "audio": {"fixture": "audio", "capture": "hw:Loopback,1,0", "playback": "hw:Loopback,1,1"}
+      }
+    },
+    {
+      "id": "peer",
+      "role": "peer",
+      "implementation": {"kind": "scripted_peer", "script_sha256": "2222222222222222222222222222222222222222222222222222222222222222"},
+      "readiness": [{"actor": "ws", "kind": "websocket_connected", "correlation_id": "peer-connection", "peer_actor": "peer"}],
+      "connections": [{"actor": "ws", "endpoint": "websocket"}],
+      "stimuli": [{
+        "kind": "websocket_send",
+        "endpoint": {"actor": "ws", "endpoint": "websocket"},
+        "message_id": "release-ready",
+        "after": {"actor": "api", "kind": "http_response_held", "correlation_id": "registration-1"}
+      }]
+    }
+  ],
+  "readiness": [
+    {"actor": "api", "kind": "http_ready"},
+    {"actor": "ws", "kind": "websocket_ready"},
+    {"actor": "audio", "kind": "audio_ready"}
+  ],
+  "schedule": {
+    "arm": {"kind": "hold_http_response", "actor": "api", "request_id": "registration-1"},
+    "release": {
+      "kind": "observed_event",
+      "event": {"actor": "ws", "kind": "websocket_message_received", "correlation_id": "release-ready", "peer_actor": "peer"},
+      "wait_deadline_ms": 5000,
+      "on_missing": "case_timeout"
+    }
+  },
+  "expectations": [
+    {
+      "kind": "event_occurs",
+      "event": {"actor": "api", "kind": "http_request_received", "correlation_id": "registration-1"},
+      "oracle_id": "event-occurs-v1"
+    },
+    {
+      "kind": "event_occurs",
+      "event": {"actor": "ws", "kind": "websocket_connected", "correlation_id": "client-connection", "peer_actor": "client"},
+      "oracle_id": "event-occurs-v1"
+    },
+    {
+      "kind": "event_occurs",
+      "event": {"actor": "audio", "kind": "audio_capture_recorded", "correlation_id": "capture-1"},
+      "oracle_id": "event-occurs-v1"
+    }
+  ],
+  "evidence": ["journal", "http", "websocket", "process", "audio"],
+  "cleanup": {"owner": "runner", "held_response": "close"},
+  "deadlines_ms": {"startup": 10000, "scenario": 20000, "observation": 5000, "teardown": 5000}
+}

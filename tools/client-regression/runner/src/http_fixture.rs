@@ -1,4 +1,4 @@
-use crate::{Action, Case, Event, EventKind, Fixture};
+use crate::{Action, Case, Event, EventKind, Fixture, HttpBodyMatch};
 use rtjam_regression_peer::{HttpPeer, HttpScript, PeerEvent, PeerExit};
 use std::io;
 use std::net::SocketAddr;
@@ -47,6 +47,12 @@ impl HttpFixture {
         else {
             return Err(io::Error::other("hold actor is not an HTTP fixture"));
         };
+        if request.body_match == HttpBodyMatch::Json {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "structural HTTP JSON matching is not implemented",
+            ));
+        }
         let deadline = case
             .deadlines_ms
             .startup
@@ -128,6 +134,7 @@ impl HttpFixture {
                 actor: self.actor.clone(),
                 kind,
                 correlation_id,
+                peer_actor: None,
             },
             at,
             raw,
@@ -227,6 +234,7 @@ mod tests {
                     actor: "driver".into(),
                     kind: EventKind::TestDriverContinue,
                     correlation_id: Some("request-1".into()),
+                    peer_actor: None,
                 },
                 Instant::now(),
             )

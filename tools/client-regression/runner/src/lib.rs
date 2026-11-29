@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fmt;
 
+mod actors;
 pub mod audio_host;
 pub mod evidence;
 pub mod fixture_selftest;
@@ -51,6 +52,8 @@ pub struct Case {
     environment: Environment,
     requires: Vec<Capability>,
     fixtures: Vec<Fixture>,
+    #[serde(default)]
+    actors: Vec<actors::Actor>,
     readiness: Vec<Event>,
     schedule: Schedule,
     expectations: Vec<Expectation>,
@@ -114,6 +117,11 @@ enum Filesystem {
 enum Capability {
     HttpResponseHoldV1,
     TestDriverEventsV1,
+    LocalActorsV1,
+    RtjamClientV1,
+    VirtualAudioV1,
+    WebsocketPeerV1,
+    HttpJsonMatchingV1,
 }
 
 #[derive(Debug, Deserialize)]
@@ -128,6 +136,49 @@ enum Fixture {
     TestDriver {
         id: String,
     },
+    Websocket {
+        id: String,
+        port: u16,
+        path: String,
+        messages: Vec<WebsocketMessage>,
+    },
+    Audio {
+        id: String,
+        feeder_pcm: String,
+        recorder_pcm: String,
+        capture_id: String,
+        capture_frames: u64,
+        input: AudioInput,
+    },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum AudioInput {
+    Sequence { cable: AudioCable, first_frame: u64 },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum AudioCable {
+    A,
+    B,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WebsocketMessage {
+    id: String,
+    direction: WebsocketDirection,
+    peer_actor: String,
+    payload: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum WebsocketDirection {
+    Received,
+    Sent,
 }
 
 #[derive(Debug, Deserialize)]
@@ -136,6 +187,16 @@ struct HttpRequest {
     method: String,
     path: String,
     body: String,
+    #[serde(default)]
+    body_match: HttpBodyMatch,
+}
+
+#[derive(Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum HttpBodyMatch {
+    #[default]
+    Exact,
+    Json,
 }
 
 #[derive(Debug, Deserialize)]
@@ -148,7 +209,10 @@ struct HttpResponse {
 impl Fixture {
     fn id(&self) -> &str {
         match self {
-            Self::Http { id, .. } | Self::TestDriver { id } => id,
+            Self::Http { id, .. }
+            | Self::TestDriver { id }
+            | Self::Websocket { id, .. }
+            | Self::Audio { id, .. } => id,
         }
     }
 }
@@ -159,6 +223,8 @@ pub struct Event {
     pub actor: String,
     pub kind: EventKind,
     pub correlation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_actor: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -170,21 +236,27 @@ pub enum EventKind {
     HttpResponseReleased,
     TestDriverReady,
     TestDriverContinue,
+    ActorReady,
+    ActorExited,
+    WebsocketReady,
+    WebsocketConnected,
+    WebsocketMessageReceived,
+    WebsocketMessageSent,
+    AudioReady,
+    AudioCaptureRecorded,
 }
 
 impl EventKind {
-    fn is_http(self) -> bool {
-        matches!(
+    fn needs_correlation(self) -> bool {
+        !matches!(
             self,
             Self::HttpReady
-                | Self::HttpRequestReceived
-                | Self::HttpResponseHeld
-                | Self::HttpResponseReleased
+                | Self::TestDriverReady
+                | Self::ActorReady
+                | Self::ActorExited
+                | Self::WebsocketReady
+                | Self::AudioReady
         )
-    }
-
-    fn needs_correlation(self) -> bool {
-        !matches!(self, Self::HttpReady | Self::TestDriverReady)
     }
 }
 
@@ -234,6 +306,9 @@ enum Expectation {
 enum Evidence {
     Journal,
     Http,
+    Websocket,
+    Process,
+    Audio,
 }
 
 #[derive(Debug, Deserialize)]
@@ -275,6 +350,33 @@ impl Case {
 
     pub fn case_id(&self) -> &str {
         &self.case_id
+    }
+
+    /// Requirements understood by the descriptor but not executable by the current tool.
+    pub fn execution_blockers(&self) -> Vec<&'static str> {
+        let mut blockers = Vec::new();
+        for capability in &self.requires {
+            let reason = match capability {
+                Capability::HttpResponseHoldV1 | Capability::TestDriverEventsV1 => continue,
+                Capability::LocalActorsV1 => "local actor supervision is not implemented",
+                Capability::RtjamClientV1 => "real client execution is not implemented",
+                Capability::VirtualAudioV1 => "virtual audio fixtures are not implemented",
+                Capability::WebsocketPeerV1 => "WebSocket fixtures are not implemented",
+                Capability::HttpJsonMatchingV1 => {
+                    "structural HTTP JSON matching is not implemented"
+                }
+            };
+            blockers.push(reason);
+        }
+        let Action::HoldHttpResponse { actor, .. } = &self.schedule.arm;
+        if self
+            .fixtures
+            .iter()
+            .any(|fixture| matches!(fixture, Fixture::Http { id, .. } if id != actor))
+        {
+            blockers.push("multiple HTTP fixtures are not implemented");
+        }
+        blockers
     }
 
     fn validate(&self) -> Result<(), CaseError> {
@@ -320,11 +422,18 @@ impl Case {
             }
         }
         let mut fixture_ids = HashSet::new();
-        let mut fixed_http_ports = HashSet::new();
+        let mut fixed_tcp_ports = HashSet::new();
+        let mut audio_feeders = HashSet::new();
+        let mut audio_recorders = HashSet::new();
         for fixture in &self.fixtures {
             validate_id("fixture id", fixture.id())?;
             if !fixture_ids.insert(fixture.id()) {
                 return Err(invalid(format!("duplicate fixture id: {}", fixture.id())));
+            }
+            if let Fixture::Http { port, .. } | Fixture::Websocket { port, .. } = fixture {
+                if *port != 0 && !fixed_tcp_ports.insert(*port) {
+                    return Err(invalid(format!("duplicate TCP fixture port: {port}")));
+                }
             }
             match fixture {
                 Fixture::Http {
@@ -342,15 +451,79 @@ impl Case {
                 {
                     return Err(invalid("invalid scripted HTTP request or response"));
                 }
-                Fixture::Http { port, .. } if *port != 0 && !fixed_http_ports.insert(*port) => {
-                    return Err(invalid(format!("duplicate HTTP port: {port}")));
+                Fixture::Http { request, .. } if request.body_match == HttpBodyMatch::Json => {
+                    if !capabilities.contains(&Capability::HttpJsonMatchingV1) {
+                        return Err(invalid(
+                            "JSON request matching requires http_json_matching_v1",
+                        ));
+                    }
+                    serde_json::from_str::<serde_json::Value>(&request.body)
+                        .map_err(|error| invalid(format!("invalid HTTP request JSON: {error}")))?;
                 }
                 Fixture::TestDriver { .. }
                     if !capabilities.contains(&Capability::TestDriverEventsV1) =>
                 {
                     return Err(invalid("test driver requires test_driver_events_v1"));
                 }
+                Fixture::Websocket { path, messages, .. } => {
+                    if !capabilities.contains(&Capability::WebsocketPeerV1) {
+                        return Err(invalid("WebSocket fixture requires websocket_peer_v1"));
+                    }
+                    validate_local_url_path("WebSocket path", path, false)?;
+                    let mut ids = HashSet::new();
+                    for message in messages {
+                        validate_id("WebSocket message id", &message.id)?;
+                        validate_id("WebSocket message peer_actor", &message.peer_actor)?;
+                        if !ids.insert(&message.id) {
+                            return Err(invalid("duplicate WebSocket message id"));
+                        }
+                        if message.payload.len() > 1024 * 1024 {
+                            return Err(invalid("WebSocket message exceeds size limit"));
+                        }
+                    }
+                }
+                Fixture::Audio {
+                    feeder_pcm,
+                    recorder_pcm,
+                    capture_id,
+                    capture_frames,
+                    input,
+                    ..
+                } => {
+                    if !capabilities.contains(&Capability::VirtualAudioV1) {
+                        return Err(invalid("audio fixture requires virtual_audio_v1"));
+                    }
+                    if !["hw:Loopback,0,0", "hw:Loopback,1,0"].contains(&feeder_pcm.as_str())
+                        || !["hw:Loopback,0,1", "hw:Loopback,1,1"].contains(&recorder_pcm.as_str())
+                        || !audio_feeders.insert(feeder_pcm)
+                        || !audio_recorders.insert(recorder_pcm)
+                    {
+                        return Err(invalid("invalid or conflicting audio fixture endpoints"));
+                    }
+                    validate_id("audio capture_id", capture_id)?;
+                    let AudioInput::Sequence { cable, first_frame } = input;
+                    let _ = cable;
+                    if *capture_frames == 0
+                        || capture_frames.checked_mul(4).is_none()
+                        || first_frame.checked_add(*capture_frames).is_none()
+                    {
+                        return Err(invalid("invalid audio sequence frame interval"));
+                    }
+                }
                 _ => {}
+            }
+        }
+        self.validate_actors(&capabilities, &fixed_tcp_ports)?;
+        for fixture in &self.fixtures {
+            if let Fixture::Websocket { id, messages, .. } = fixture {
+                for message in messages {
+                    if !self.actor_connects_websocket(&message.peer_actor, id) {
+                        return Err(invalid(format!(
+                            "WebSocket message actor has no declared connection: {}",
+                            message.peer_actor
+                        )));
+                    }
+                }
             }
         }
 
@@ -390,6 +563,13 @@ impl Case {
                     EventKind::HttpRequestReceived | EventKind::HttpResponseHeld
                         if event.actor == *actor
                             && event.correlation_id.as_deref() == Some(request_id) => {}
+                    EventKind::WebsocketMessageReceived | EventKind::WebsocketConnected => {
+                        if self.websocket_depends_on_held_registration(event, actor) {
+                            return Err(invalid(
+                                "WebSocket trigger depends on the held registration response",
+                            ));
+                        }
+                    }
                     _ => return Err(invalid("unsupported or circular event-release trigger")),
                 }
                 if *wait_deadline_ms == 0 || *wait_deadline_ms >= self.deadlines_ms.scenario {
@@ -400,11 +580,22 @@ impl Case {
 
         for event in &self.readiness {
             self.validate_event(event)?;
+            if !matches!(
+                event.kind,
+                EventKind::HttpReady
+                    | EventKind::TestDriverReady
+                    | EventKind::WebsocketReady
+                    | EventKind::AudioReady
+            ) {
+                return Err(invalid("fixture readiness must use a fixture-ready event"));
+            }
         }
         for fixture in &self.fixtures {
             let expected = match fixture {
                 Fixture::Http { .. } => EventKind::HttpReady,
                 Fixture::TestDriver { .. } => EventKind::TestDriverReady,
+                Fixture::Websocket { .. } => EventKind::WebsocketReady,
+                Fixture::Audio { .. } => EventKind::AudioReady,
             };
             if !self
                 .readiness
@@ -423,7 +614,16 @@ impl Case {
         for expectation in &self.expectations {
             let Expectation::EventOccurs { event, oracle_id } = expectation;
             self.validate_event(event)?;
-            validate_id("oracle_id", oracle_id)?;
+            match oracle_id.as_str() {
+                "event-occurs-v1" => {}
+                "response-release-v1" if event.kind == EventKind::HttpResponseReleased => {}
+                "response-release-v1" => {
+                    return Err(invalid(
+                        "response-release-v1 requires an HTTP response release event",
+                    ))
+                }
+                _ => return Err(invalid(format!("unsupported oracle: {oracle_id}"))),
+            }
         }
         let evidence: HashSet<_> = self.evidence.iter().copied().collect();
         if evidence.len() != self.evidence.len() {
@@ -431,6 +631,29 @@ impl Case {
         }
         if !evidence.contains(&Evidence::Journal) || !evidence.contains(&Evidence::Http) {
             return Err(invalid("HTTP hold requires journal and http evidence"));
+        }
+        if (self
+            .fixtures
+            .iter()
+            .any(|fixture| matches!(fixture, Fixture::Websocket { .. }))
+            || self.has_websocket_actor())
+            && !evidence.contains(&Evidence::Websocket)
+        {
+            return Err(invalid("WebSocket fixture requires websocket evidence"));
+        }
+        if !self.actors.is_empty() && !evidence.contains(&Evidence::Process) {
+            return Err(invalid("actors require process evidence"));
+        }
+        if self.has_rtjam_client() && !evidence.contains(&Evidence::Audio) {
+            return Err(invalid("rtjam client requires audio evidence"));
+        }
+        if self
+            .fixtures
+            .iter()
+            .any(|fixture| matches!(fixture, Fixture::Audio { .. }))
+            && !evidence.contains(&Evidence::Audio)
+        {
+            return Err(invalid("audio fixture requires audio evidence"));
         }
         Ok(())
     }
@@ -443,20 +666,119 @@ impl Case {
     }
 
     fn validate_event(&self, event: &Event) -> Result<(), CaseError> {
-        let fixture = self.fixture(&event.actor)?;
-        if event.kind.is_http() != matches!(fixture, Fixture::Http { .. }) {
+        let fixture = self
+            .fixtures
+            .iter()
+            .find(|fixture| fixture.id() == event.actor);
+        let compatible = match (event.kind, fixture) {
+            (
+                EventKind::HttpReady
+                | EventKind::HttpRequestReceived
+                | EventKind::HttpResponseHeld
+                | EventKind::HttpResponseReleased,
+                Some(Fixture::Http { .. }),
+            ) => true,
+            (
+                EventKind::TestDriverReady | EventKind::TestDriverContinue,
+                Some(Fixture::TestDriver { .. }),
+            ) => true,
+            (
+                EventKind::WebsocketReady | EventKind::WebsocketConnected,
+                Some(Fixture::Websocket { .. }),
+            ) => true,
+            (EventKind::AudioReady, Some(Fixture::Audio { .. })) => true,
+            (EventKind::AudioCaptureRecorded, Some(Fixture::Audio { capture_id, .. })) => {
+                Some(capture_id.as_str()) == event.correlation_id.as_deref()
+            }
+            (
+                EventKind::WebsocketMessageReceived | EventKind::WebsocketMessageSent,
+                Some(Fixture::Websocket { messages, .. }),
+            ) => messages.iter().any(|message| {
+                Some(message.id.as_str()) == event.correlation_id.as_deref()
+                    && Some(message.peer_actor.as_str()) == event.peer_actor.as_deref()
+                    && message.direction
+                        == if event.kind == EventKind::WebsocketMessageReceived {
+                            WebsocketDirection::Received
+                        } else {
+                            WebsocketDirection::Sent
+                        }
+            }),
+            (EventKind::ActorReady | EventKind::ActorExited, None) => {
+                self.actors.iter().any(|actor| actor.id == event.actor)
+            }
+            (
+                EventKind::WebsocketConnected
+                | EventKind::WebsocketMessageReceived
+                | EventKind::WebsocketMessageSent,
+                None,
+            ) => self.actor_has_websocket(&event.actor),
+            _ => false,
+        };
+        if !compatible {
             return Err(invalid(format!(
-                "event type does not match fixture: {}",
+                "unknown actor or incompatible event: {}",
                 event.actor
             )));
+        }
+        if matches!(
+            event.kind,
+            EventKind::WebsocketConnected
+                | EventKind::WebsocketMessageReceived
+                | EventKind::WebsocketMessageSent
+        ) {
+            let source = event
+                .peer_actor
+                .as_deref()
+                .ok_or_else(|| invalid("WebSocket event requires a peer_actor"))?;
+            if source == event.actor || !self.actor_connects_websocket(source, &event.actor) {
+                return Err(invalid(
+                    "WebSocket event peer_actor has no declared connection",
+                ));
+            }
+        } else if event.peer_actor.is_some() {
+            return Err(invalid(
+                "peer_actor is only supported for WebSocket connection and message events",
+            ));
         }
         match (&event.correlation_id, event.kind.needs_correlation()) {
             (Some(id), true) => validate_id("event correlation_id", id)?,
             (None, false) => {}
             _ => return Err(invalid("event correlation_id does not match event type")),
         }
+        let Action::HoldHttpResponse { actor, request_id } = &self.schedule.arm;
+        if event.actor == *actor
+            && matches!(
+                event.kind,
+                EventKind::HttpRequestReceived
+                    | EventKind::HttpResponseHeld
+                    | EventKind::HttpResponseReleased
+            )
+            && event.correlation_id.as_deref() != Some(request_id)
+        {
+            return Err(invalid(
+                "HTTP event correlation does not match the scripted exchange",
+            ));
+        }
         Ok(())
     }
+}
+
+fn validate_local_url_path(
+    label: &str,
+    value: &str,
+    trailing_slash: bool,
+) -> Result<(), CaseError> {
+    if !value.starts_with('/')
+        || value.starts_with("//")
+        || (trailing_slash && !value.ends_with('/'))
+        || value
+            .bytes()
+            .any(|byte| byte.is_ascii_control() || matches!(byte, b' ' | b'?' | b'#' | b'\\'))
+        || value.split('/').any(|part| matches!(part, "." | ".."))
+    {
+        return Err(invalid(format!("invalid {label}")));
+    }
+    Ok(())
 }
 
 fn validate_id(label: &str, value: &str) -> Result<(), CaseError> {
@@ -516,6 +838,8 @@ mod tests {
 
     const DURATION: &str = include_str!("../examples/duration-hold.json");
     const EVENT: &str = include_str!("../examples/event-hold.json");
+    const CLIENT_DURATION: &str = include_str!("../examples/client-duration-hold.json");
+    const CLIENT_EVENT: &str = include_str!("../examples/client-event-hold.json");
 
     fn case_with_change(
         original: &str,
@@ -636,6 +960,192 @@ mod tests {
                 "kind": "http_response_released",
                 "correlation_id": "request-1"
             });
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn real_client_cases_are_valid_but_execution_is_blocked() {
+        for input in [CLIENT_DURATION, CLIENT_EVENT] {
+            let case = Case::from_json(input.as_bytes()).unwrap();
+            let blockers = case.execution_blockers();
+            assert!(blockers.contains(&"real client execution is not implemented"));
+            assert!(blockers.contains(&"WebSocket fixtures are not implemented"));
+            assert!(blockers.contains(&"virtual audio fixtures are not implemented"));
+            assert!(blockers.contains(&"structural HTTP JSON matching is not implemented"));
+            assert!(crate::http_fixture::HttpFixture::from_case(&case).is_err());
+        }
+    }
+
+    #[test]
+    fn blocked_library_execution_does_not_create_output() {
+        let case = Case::from_json(CLIENT_EVENT.as_bytes()).unwrap();
+        let output = std::env::temp_dir().join(format!(
+            "rtjam-blocked-library-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let error = crate::fixture_selftest::run(&case, &output).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+        assert!(!output.exists());
+    }
+
+    #[test]
+    fn rejects_bad_client_configuration_or_missing_capabilities() {
+        for (field, value) in [
+            ("working_directory", json!("../outside")),
+            ("working_directory", json!("/tmp/client")),
+            ("api_base_path", json!("//external.example/")),
+            ("websocket_path", json!("/wrong")),
+        ] {
+            assert!(
+                case_with_change(CLIENT_DURATION, |case| case["actors"][0]["client"][field] =
+                    value)
+                .is_err()
+            );
+        }
+        assert!(case_with_change(CLIENT_DURATION, |case| {
+            case["actors"][0]["client"]["api"]["actor"] = json!("missing");
+        })
+        .is_err());
+        assert!(case_with_change(CLIENT_DURATION, |case| {
+            case["actors"][0]["client"]["websocket"]["endpoint"] = json!("http");
+        })
+        .is_err());
+        assert!(case_with_change(CLIENT_DURATION, |case| {
+            case["actors"][0]["client"]["audio"]["capture"] = json!("hw:0,0");
+        })
+        .is_err());
+        assert!(case_with_change(CLIENT_DURATION, |case| {
+            case["actors"][0]["client"]["audio"]["capture"] = json!("hw:Loopback,0,0");
+        })
+        .is_err());
+        assert!(case_with_change(CLIENT_DURATION, |case| {
+            case["fixtures"][2]["capture_frames"] = json!(0);
+        })
+        .is_err());
+        assert!(case_with_change(CLIENT_DURATION, |case| {
+            case["expectations"][2]["event"]["correlation_id"] = json!("wrong-capture");
+        })
+        .is_err());
+        assert!(case_with_change(CLIENT_DURATION, |case| {
+            case["actors"][0]["implementation"]["manifest_sha256"] = json!("a".repeat(64));
+        })
+        .is_err());
+        assert!(case_with_change(CLIENT_DURATION, |case| {
+            case["requires"] = json!([
+                "http_response_hold_v1",
+                "local_actors_v1",
+                "rtjam_client_v1",
+                "virtual_audio_v1",
+                "websocket_peer_v1"
+            ]);
+        })
+        .is_err());
+        assert!(case_with_change(CLIENT_DURATION, |case| {
+            case["fixtures"][0]["request"]["body"] = json!("{invalid");
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn validates_correlated_websocket_actors_and_impossible_release() {
+        assert!(case_with_change(CLIENT_EVENT, |case| {
+            case["actors"][1]["stimuli"][0]["message_id"] = json!("missing");
+        })
+        .is_err());
+        assert!(case_with_change(CLIENT_EVENT, |case| {
+            case["actors"][1]["stimuli"][0]["after"] = json!({
+                "actor": "api",
+                "kind": "http_response_released",
+                "correlation_id": "registration-1"
+            });
+        })
+        .is_err());
+        assert!(case_with_change(CLIENT_EVENT, |case| {
+            case["schedule"]["release"]["event"]["peer_actor"] = json!("missing");
+        })
+        .is_err());
+        assert!(case_with_change(CLIENT_EVENT, |case| {
+            case["schedule"]["release"]["event"]["correlation_id"] = json!("missing");
+        })
+        .is_err());
+        assert!(case_with_change(CLIENT_EVENT, |case| {
+            case["fixtures"][1]["messages"][0]["direction"] = json!("sent");
+        })
+        .is_err());
+        assert!(case_with_change(CLIENT_EVENT, |case| {
+            case["fixtures"][1]["messages"][0]["peer_actor"] = json!("client");
+            case["schedule"]["release"]["event"]["peer_actor"] = json!("client");
+        })
+        .is_err());
+        assert!(case_with_change(CLIENT_EVENT, |case| {
+            case["actors"][1]["id"] = json!("api");
+        })
+        .is_err());
+        assert!(case_with_change(CLIENT_EVENT, |case| {
+            case["actors"][1]["connections"] = json!([]);
+        })
+        .is_err());
+        assert!(case_with_change(CLIENT_EVENT, |case| {
+            case["actors"][0]["readiness"][0]["actor"] = json!("missing");
+        })
+        .is_err());
+        assert!(case_with_change(CLIENT_EVENT, |case| {
+            case["expectations"][0]["oracle_id"] = json!("unknown-v1");
+        })
+        .is_err());
+        assert!(case_with_change(CLIENT_EVENT, |case| {
+            case["expectations"][0]["oracle_id"] = json!("response-release-v1");
+        })
+        .is_err());
+        assert!(case_with_change(CLIENT_EVENT, |case| {
+            case["evidence"] = json!(["journal", "http", "process", "audio"]);
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn detects_port_conflicts_and_allows_shared_server_http_websocket_port() {
+        let server = json!({
+            "id": "server",
+            "role": "server",
+            "implementation": {"kind": "nation2", "artifact_sha256": "a".repeat(64)},
+            "readiness": [{"actor": "server", "kind": "actor_ready"}],
+            "endpoints": [
+                {"id": "api", "protocol": "http", "port": 8000},
+                {"id": "ws", "protocol": "websocket", "port": 8000}
+            ]
+        });
+        assert!(case_with_change(CLIENT_DURATION, |case| {
+            case["actors"].as_array_mut().unwrap().push(server.clone());
+        })
+        .is_ok());
+        assert!(case_with_change(CLIENT_DURATION, |case| {
+            case["fixtures"][0]["port"] = json!(8000);
+            case["actors"].as_array_mut().unwrap().push(server.clone());
+        })
+        .is_err());
+        assert!(case_with_change(CLIENT_DURATION, |case| {
+            case["fixtures"][0]["port"] = json!(8000);
+            case["fixtures"][1]["port"] = json!(8000);
+        })
+        .is_err());
+        assert!(case_with_change(CLIENT_DURATION, |case| {
+            let mut other = case["actors"][0].clone();
+            other["id"] = json!("other-client");
+            other["client"]["working_directory"] = json!("other-client");
+            case["actors"].as_array_mut().unwrap().push(other);
+        })
+        .is_err());
+        assert!(case_with_change(CLIENT_DURATION, |case| {
+            let mut server = server.clone();
+            server["endpoints"][0]["protocol"] = json!("udp");
+            server["endpoints"][0]["port"] = json!(9991);
+            case["actors"].as_array_mut().unwrap().push(server);
         })
         .is_err());
     }

@@ -118,6 +118,7 @@ fn fixture_self_test_reports_missing_expectation_and_still_cleans_up() {
     case["expectations"][0]["event"] = serde_json::json!({
         "actor": "driver", "kind": "test_driver_continue", "correlation_id": "request-1"
     });
+    case["expectations"][0]["oracle_id"] = serde_json::json!("event-occurs-v1");
     let case_path = directory.join("case.json");
     fs::write(&case_path, serde_json::to_vec(&case).unwrap()).unwrap();
     let output_path = directory.join("output");
@@ -139,4 +140,38 @@ fn fixture_self_test_reports_missing_expectation_and_still_cleans_up() {
     fs::remove_dir(output_path).unwrap();
     fs::remove_file(case_path).unwrap();
     fs::remove_dir(directory).unwrap();
+}
+
+#[test]
+fn client_case_is_reported_blocked_before_creating_output() {
+    let case = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/examples/client-event-hold.json"
+    );
+    let validate = Command::new(env!("CARGO_BIN_EXE_rtjam-regression-runner"))
+        .args(["validate", case])
+        .output()
+        .unwrap();
+    assert!(validate.status.success());
+    let text = String::from_utf8(validate.stdout).unwrap();
+    assert!(text.contains("not executed"));
+    assert!(text.contains("execution blocked"));
+
+    let unique = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let output_path =
+        std::env::temp_dir().join(format!("rtjam-blocked-{}-{unique}", std::process::id()));
+    let output = Command::new(env!("CARGO_BIN_EXE_rtjam-regression-runner"))
+        .arg("fixture-self-test")
+        .arg(case)
+        .arg(&output_path)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["result"]["outcome"]["code"], "blocked");
+    assert_eq!(result["result"]["cleanup"]["status"], "not_allocated");
+    assert!(!output_path.exists());
 }

@@ -77,7 +77,7 @@ environment, not a pinned build image. Thus this completes Step 1's artifact
 and staging gate, not all T01 reproducible-environment or parity goals. See
 the [build notes](../../architecture/runtime-and-development.md#reference-client-artifact).
 
-### 2. Make cases describe an actual client run (E01)
+### 2. Make cases describe an actual client run (E01) — complete
 
 - Extend the current descriptor and validation for the selected artifact and
   image, case-owned configuration and working directory, explicit ALSA
@@ -95,6 +95,19 @@ the [build notes](../../architecture/runtime-and-development.md#reference-client
   scenario, observation and teardown budgets in this same case format.
   Validate actor references and event types before starting anything; do not
   treat an unsupported actor or fixture capability as a passing case.
+
+**Result:** Version 1 now describes named actors, local endpoint references,
+case-owned client settings, paired virtual PCM fixtures, actor readiness,
+correlated WebSocket/audio observations and both release forms. The
+[duration](../../../tools/client-regression/runner/examples/client-duration-hold.json)
+and [event](../../../tools/client-regression/runner/examples/client-event-hold.json)
+examples validate but are explicitly blocked: they are descriptions, not
+executable client tests. The scripted-peer and image identities in the examples are
+placeholders. Existing fixture-only cases remain supported. Unsupported
+capabilities are reported before the self-test allocates resources, and
+unknown oracles and invalid references are rejected. See the
+[current-state contract](../../architecture/client-regression-runner.md) for
+the supported vocabulary, actual oracles and remaining limitations.
 
 ### 3. Implement the case runner and supervisor (E03, E05)
 
@@ -208,7 +221,7 @@ the [build notes](../../architecture/runtime-and-development.md#reference-client
   liveness. Release-gate calibration and five planned reference replays remain
   later work (E08), not a claim made by this slice.
 
-**Next task:** Task 2. E07 diagnostics, E08 longer continuity/soak and the
+**Next task:** Task 3. E07 diagnostics, E08 longer continuity/soak and the
 remaining regression inventory follow the slice unless a prerequisite above
 specifically requires part of them.
 
@@ -516,8 +529,8 @@ These are the existing ownership and acceptance contracts for the
 start a dependent task until its listed prerequisites are available; tasks may
 report `blocked` with evidence rather than inventing a capability.
 
-**Progress:** E01 has a standalone Rust package, validated example descriptors,
-literal HTTP scripts and the T02 result codes. E02 has a cooperative
+**Progress:** E01's initial client and actor descriptor/validation is complete;
+real-client capabilities remain blocked until implemented. E02 has a cooperative
 file-lease/recovery-intent primitive and read-only audio inspection, but no host
 controller or recovery procedure. E03 has scheduler, journal and raw-evidence
 primitives wired into a fixture-only self-test, but no complete supervisor.
@@ -528,7 +541,7 @@ duration release, driver-event release and missing-event cleanup. The CLI
 self-test runs a synthetic client and simulated driver, not the product; the
 general case runner and complete T04 interface do not exist. See the
 [current-state contract](../../architecture/client-regression-runner.md).
-None of E01–E05 is complete; E06–E08 remain unimplemented.
+E02–E05 are not complete; E06–E08 remain unimplemented.
 
 On 2026-11-29, a device-free, network-disabled, read-only Docker container on
 `genie1` ran 22 runner-library and four peer tests successfully (container

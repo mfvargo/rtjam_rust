@@ -45,6 +45,7 @@ impl Scheduler {
             actor: actor.clone(),
             kind,
             correlation_id: Some(request_id.clone()),
+            peer_actor: None,
         };
         let condition = match &case.schedule.release {
             Release::Elapsed {
@@ -243,6 +244,7 @@ mod tests {
             actor: actor.to_owned(),
             kind,
             correlation_id: Some("request-1".to_owned()),
+            peer_actor: None,
         }
     }
 

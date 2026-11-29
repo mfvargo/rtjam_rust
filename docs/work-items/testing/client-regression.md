@@ -31,6 +31,7 @@ distribution is tracked separately in [A15](../architecture/next-analysis.md#a15
 | Broad feature/failure coverage and source owners | [Coverage map](client-regression-coverage.md) |
 | Handing off detailed design to narrower agents | [Planning tasks](../archive/testing/client-regression-planning.md) |
 | Integrated implementation sequence and acceptance gate | [Implementation plan](client-suite-implementation.md) |
+| T02/T04 reusable lifecycle and peers for Nation2 chat verification | [Interoperability extension](client-suite-implementation.md#t02-and-t04-reusable-chat-interoperability-support) |
 | UDP packet and room behavior cases | [UDP cases](../archive/testing/client-udp-cases.md) |
 | Virtual ALSA and PCM fault cases | [ALSA cases](../archive/testing/client-alsa-cases.md) |
 | Signal, mixing, pedal, tuner, and click cases | [Signal cases](../archive/testing/client-signal-cases.md) |

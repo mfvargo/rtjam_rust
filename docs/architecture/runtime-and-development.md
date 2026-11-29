@@ -37,6 +37,28 @@ as guarantees.
 - Both product entrypoints initialize `env_logger`. Startup then enters client
   or server orchestration and requires rtjam-nation registration.
 
+### Reference client artifact
+
+The first Linux/ALSA regression reference was built offline from clean commit
+`d8c81d1d99d1fbc640a17083be01d3a322ea5757` using the existing ignored
+workspace lock. Its release executable has SHA-256
+`42881cee8e7f6ee8905cb1dff991c7aae62af6750622b882102446e3f3f14d7b`;
+`--version` reports the same commit. A device-free, network-disabled container
+on `genie1` independently verified both values and exited successfully. This
+was an identity/staging check, not a client behavior or ALSA test.
+
+The [local artifact bundle](../../tools/client-regression/artifacts/reference-d8c81d1d99-eda96be64613/)
+is ignored by Git and must be backed up separately. Its `manifest.json`
+(SHA-256 `1f86dac708deb62264c04d327629a0efef00ae00100e448dbedbdc1bd44a0145`)
+identifies the executable, source bundle, lock, vendored dependencies, build
+environment, image used for staging, and evidence. The generated vendor
+configuration contains an absolute path; override that path when relocating
+the bundle. The existing lock's historical provenance is unknown. A separate
+fresh offline vendored build succeeded but produced a different binary digest;
+different embedded dependency source paths were observed, but the complete
+cause is unproven. The build environment was Debian 12 on WSL, not a pinned
+image; the suite runtime image is not yet selected.
+
 ### Configuration
 
 Both orchestrators load `settings.json` relative to the process working
@@ -125,7 +147,8 @@ and safe selectors. Do not mistake source inspection for execution evidence.
   ALSA-only hermetic environment, external-behavior coverage, and detailed
   planning handoffs; distinct from the existing test inventory above.
 - [Client build baseline](../work-items/archive/testing/client-build-baseline.md): T01 artifact
-  provenance and offline build plan; build steps are not yet executed.
+  provenance and offline build plan; the reference capture above implements
+  part of it, not its full reproducibility or parity acceptance.
 - [Client CLI/config/admin cases](../work-items/archive/testing/client-config-admin-cases.md):
   T03 behavior cases for the existing client entrypoint and administrative
   effects; plans only, not executed.

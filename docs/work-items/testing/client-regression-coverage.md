@@ -83,8 +83,10 @@ R1/R2/R3/R4 refer to the architecture's
   malformed outer/inner JSON, close/read/write failure, timeout, and reconnect.
 - Status delivery under idle and active traffic, peer backpressure, and command
   bursts. Preserve observed filtering/order; do not assume ACKs not sent by code.
-- TODO: reconcile fixture envelopes/edge cases with the other codebase when
-  available. This is not a prerequisite for Rust-only characterization.
+- The [T02/T04 extension](client-suite-implementation.md#t02-and-t04-reusable-chat-interoperability-support)
+  supplies reusable lifecycle and peer capabilities for Nation2 W03's
+  separate actual-service interoperability checks. Rust-only fixture
+  characterization does not require the other repository or prove W03.
 
 **Sources:** [Room](../../../src/common/room.rs),
 [WebSocket worker](../../../src/common/websocket.rs),

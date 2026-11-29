@@ -13,6 +13,13 @@ scope.
 reference executable, offline build, and candidate comparison remain
 uncreated/unverified implementation prerequisites.
 
+**Implementation update:** A reference executable, lock, vendored sources and
+offline build evidence have since been captured; see
+[reference client artifact](../../../architecture/runtime-and-development.md#reference-client-artifact).
+The older status and blocker descriptions below record the planning snapshot;
+they are not the current implementation status. A pinned build image and
+candidate comparison remain unverified.
+
 This plan defines a Linux executable build for behavior comparison, not the
 production release package. Whether to test only the executable or also a
 container image is an open decision tracked by

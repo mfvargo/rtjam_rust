@@ -5,8 +5,11 @@
 This is the integrated source of truth for implementing the planned
 [client regression suite](client-regression.md). T11 planning integration is
 complete: T01-T10 handoffs are reconciled below, and the task and coverage
-indexes route to this plan. No harness, VM, fixture, reference capture, test
-case, numeric tolerance, or parity run has been implemented or executed.
+indexes route to this plan. The
+[current runner](../../architecture/client-regression-runner.md) has a narrow
+HTTP fixture self-test, and a reference client artifact has been captured;
+the complete supervisor, WebSocket fixture, product cases, numeric
+tolerances, and parity runs remain unimplemented.
 
 The current Rust client is authoritative for parity. Start with Linux/ALSA,
 local service and network peers, and simulated Pi boundaries. Keep the
@@ -140,6 +143,55 @@ Keep acceptance measurable. Do not let an integration wrapper silently skip a
 blocked test or convert setup failure to success. Preserve source-inferred
 expectations separately from captured reference facts.
 
+### T02 and T04: reusable chat interoperability support
+
+**Status:** Planned; these extend existing owners, not a second runner. The
+fixture-only HTTP self-test is not a WebSocket test or a product execution.
+Nation2's
+[W03](https://github.com/mfvargo/nation2/blob/v2/docs/work-items/architecture/runtime-follow-ups.md#w03-exercising-browser-to-device-chat-interoperability)
+owns cross-repository interoperability cases and their results; T02/T04
+provide the reusable lifecycle and peer capabilities. Rust-only parity
+remains independently runnable without the Nation2 repository.
+
+| Work | Prerequisites | Acceptance |
+| --- | --- | --- |
+| T02 case and actor contract | E01/E03 in the [controller plan](rust-environment-controller.md#implementation-handoffs) | Extend the existing descriptor, supervisor, scheduler, and single journal to supervise named local server and peer processes. Specify artifact/revision identity, actor roles, isolated endpoints, readiness predicates, finite startup/scenario/teardown deadlines, evidence and cleanup. Unsupported capabilities or missing prerequisites are `blocked`; malformed cases fail before starting actors. |
+| T02 isolated service lifecycle | T02 case and actor contract; W03's approved W01 environment for actual Nation2 | Prove local-only connectivity and no external egress; start only case-owned processes and disposable MySQL/Redis when required. Verify effective destinations before boot and remove only owned resources. Capture failed startup, process loss, timeout, interruption, and cleanup errors in the same terminal result, retaining the primary failure. |
+| T04 WebSocket peer and adapter | T02 case and actor contract; existing `rtjam_peer` HTTP primitive | Add a scripted, independent local WebSocket/Primus peer at the existing peer owner and integrate it with T02. Self-tests cover upgrade, literal frames, multiple actors, ordered event correlation, unexpected or malformed traffic, forced disconnect/reconnect, finite waits, raw evidence, and verified shutdown. Scripted peer expectations do not use product serializers. |
+| W03 interoperability driver | T02 isolated service lifecycle and T04 peer/adapter; Nation2 W01 and pinned inputs | Run the same case machinery against actual isolated Nation2 ActionHero handlers and selected simulated or real Rust/browser actors. Record which implementations are real for each observation; an emulated actor or local scripted server alone cannot prove its real counterpart's behavior. W03 owns cases, protocol expectations, service setup and results. |
+
+T02 records the Rust source and artifact digest, Nation2 source revision and
+dirty-worktree identity, relevant browser/server/client asset and dependency
+versions or digests, environment/image identities, and case/oracle version.
+If there is no declared protocol version, record `unversioned` and both source
+revisions instead of inventing one. Retain raw frames, message direction,
+actor/connection/room identifiers, sequence, monotonic source/receipt times
+and clock domains, independent assertion results, and cleanup evidence.
+Normalize only explicitly reviewed nondeterministic values; preserve payload
+types, room identity, IDs and ordering. Use synthetic identities and redact
+secrets from stored evidence.
+
+W03's reusable case set should include the following. Exact payloads and
+expected outcomes are independently specified from the pinned contract before
+execution; source-derived expectations are not recorded as observations.
+
+| Proposed case | Required evidence and assertion boundary |
+| --- | --- |
+| `W03-ROOM-01` | Actual ActionHero create/join/leave, two distinct peers, delivery to joined peers, and last-subscriber cleanup; observe membership and both receiving and non-receiving peers over bounded windows. |
+| `W03-MSG-01` | Browser-to-Rust unit command and Rust-to-browser telemetry with `param`, `iValue1`, `iValue2`, `fValue`, and `sValue` where applicable; retain outer `say` envelope and nested JSON, and assert actual consumer effect, not only receipt. |
+| `W03-ECHO-01` | With and without `echo`, observe sender and other peer separately; check actual middleware's `receivedAt` behavior without assuming a timestamp value. |
+| `W03-BAD-01` | Malformed outer/nested JSON, missing/wrong-type fields, invalid numeric values and unsupported/deprecated unit IDs including 34 and 38; distinguish rejected, ignored, unhandled and connection-failure behavior from harness failure. |
+| `W03-RECONNECT-01` | Force a disconnect; observe sends while disconnected, reconnection, membership/rejoin, delivery or loss and cleanup for each actual actor, with finite observation windows. Do not assume retry or replay. |
+| `W03-SEEK-01` | Capture the browser's exact seek payload and compare actual Rust broadcast/playback dispatch with explicit expected seek semantics; separately characterize Play (5), Seek (11), and room IDs 0, 3 and 9. Use only disposable files and a simulated playback boundary where necessary; label any instrumented/component result rather than claiming full broadcast execution. |
+
+Keep the seek mismatch and unsupported/invalid behavior visible: a
+characterization test records observed current behavior, while a separately
+declared compatibility expectation reports a mismatch until the product
+contract is deliberately changed. Do not silently bless the defect, turn an
+expected failure into a pass, or make a passing Rust-only fixture a W03 pass.
+Use safe synthetic commands only; never issue device shutdown, reboot, update
+or arbitrary shell commands to real devices.
+
 ## Decisions, blockers, and deferred evidence
 
 - **Native executable versus container image:** A15 remains an open product
@@ -156,10 +208,11 @@ expectations separately from captured reference facts.
   prior jiffies-timer failures. Container containment, host-state reset,
   ownership, longer-term audio stability and fault injection remain unproven;
   unsupported cases stay blocked or require an approved alternative.
-- **External WebSocket contract:** the other service repository remains
-  unavailable. T04 fixtures characterize the current Rust client only; record
-  external differences when evidence becomes available without making that
-  repository a hermetic test dependency.
+- **External WebSocket contract:** Nation2 source is available for inspection,
+  but deployed behavior and cross-process interoperability remain unverified.
+  T04's scripted fixtures characterize Rust independently; the optional W03
+  tier uses pinned Nation2 components and an isolated environment, without
+  making Nation2 a dependency of the Rust-only suite.
 - **Hardware simulation:** no Pi image or GPIO/I2C emulator is implemented.
   T09 must prove the fake boundary and avoid physical hardware/host state.
 - **Signal calibration:** no reference signal, numeric tolerance, latency SLA,

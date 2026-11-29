@@ -9,9 +9,9 @@ the controller establishes the declared isolated environment, starts and
 supervises required fixtures and the selected client artifact, applies
 case-defined stimuli/faults, records observations, and proves cleanup.
 
-The runner currently has a limited case validator; see its
+The runner currently has a case validator and a fixture-only self-test; see its
 [current-state contract](../../architecture/client-regression-runner.md).
-The lifecycle, fault mechanisms, and suite are not implemented. Use the
+The full lifecycle and client suite are not implemented. Use the
 existing stable build environment and record the actual
 environment and artifact identities; adapt the tooling when that environment
 changes. The initial execution target is Docker on the approved shared Linux
@@ -24,6 +24,221 @@ peers, T06 UDP peer, T07 audio fixtures, and T10 event schedules; those
 components retain ownership of their domain behavior and independent oracles.
 The [implementation sequence](client-suite-implementation.md) remains the
 suite-wide integration and release-gate authority.
+
+## Execution sequence: from here to a client run
+
+Follow these tasks in order. Each builds on the preceding task; the E-numbers
+map the steps to the detailed handoffs below, not to additional work that must
+be started separately. Existing primitives and the fixture-only host results
+are starting points, not completion of these tasks. If a required capability
+cannot be established, retain the evidence and report `blocked` rather than
+substituting a fake success. Update the
+[current-state contract](../../architecture/client-regression-runner.md) as
+implemented behavior is verified.
+
+The first target is **E06**: two case-driven runs of the unmodified client,
+one with a duration hold and one with an observed-event release. It is not
+yet the broader **R02-6** regression slice, which also verifies WebSocket
+commands, UDP and audio behavior together. Task 9 covers that subsequent
+milestone. Neither milestone alone establishes release-gate parity.
+Older suite handoffs refer to a dedicated VM; for these tasks use the trusted
+Docker-host lifecycle described here, without claiming it resets the host
+kernel or changes the broader slice's behavioral assertions.
+
+### 1. Build and identify the reference client (T01) — complete
+
+- Build the unmodified `rtjam_sound` executable in the established environment.
+  Record source/worktree state, target and build profile, toolchain, native
+  dependencies, resolved dependency graph, embedded build identity and binary
+  digest in an artifact manifest. Record the test image identity separately.
+  Use the [T01 build handoff](../archive/testing/client-build-baseline.md).
+- **Done when:** the executable can be staged into the suite container and its
+  digest and recorded identity can be checked before execution. Preserve the
+  manifest and build evidence; do not use placeholder hashes as proof.
+
+**Result:** An offline release build of clean commit
+`d8c81d1d99d1fbc640a17083be01d3a322ea5757` was captured on 2026-11-29.
+The [local reference bundle](../../../tools/client-regression/artifacts/reference-d8c81d1d99-eda96be64613/)
+contains the executable, manifest, frozen lock, Git source bundle, vendored
+dependencies and build/staging evidence. It is intentionally ignored by Git;
+back it up separately. Manifest SHA-256:
+`1f86dac708deb62264c04d327629a0efef00ae00100e448dbedbdc1bd44a0145`.
+The executable's embedded hash and SHA-256 were verified both locally and
+inside a device-free, network-disabled container on `genie1`. The container
+used the existing ALSA spike image solely for staging verification; the suite
+runtime image is not yet selected.
+
+The existing ignored lock was reused; its historical provenance is unknown.
+A fresh offline build from the retained vendor bundle succeeded and emitted
+the same embedded source hash, but was **not bit-identical** to the reference.
+Dependency source paths differ in the binaries; the full cause of the hash
+difference is not established. The build ran in the established Debian/WSL
+environment, not a pinned build image. Thus this completes Step 1's artifact
+and staging gate, not all T01 reproducible-environment or parity goals. See
+the [build notes](../../architecture/runtime-and-development.md#reference-client-artifact).
+
+### 2. Make cases describe an actual client run (E01)
+
+- Extend the current descriptor and validation for the selected artifact and
+  image, case-owned configuration and working directory, explicit ALSA
+  endpoints, local fixture endpoints, required capabilities, client readiness,
+  observations and named, implemented oracles. Retain the two existing
+  release forms and independent deadlines.
+- **Done when:** real-client duration and event cases can be represented, and
+  invalid references, unsupported capabilities/oracles, conflicting resources
+  and impossible schedules fail before execution or host mutation. Declared
+  capabilities remain blocked until their implementations exist. Test both
+  valid and rejected cases. A parsed digest is not a verified file.
+- For the later T02/T04 interoperability extension, represent multiple
+  named actors, role/implementation identity, local endpoints, actor-specific
+  readiness, correlated WebSocket events and evidence, and separate startup,
+  scenario, observation and teardown budgets in this same case format.
+  Validate actor references and event types before starting anything; do not
+  treat an unsupported actor or fixture capability as a passing case.
+
+### 3. Implement the case runner and supervisor (E03, E05)
+
+- Add a real `run` path using the existing scheduler, journal, evidence store
+  and fixture adapter. Manage a disposable suite container and its processes,
+  readiness, deadlines, raw evidence, terminal result and cleanup. Stage and
+  verify the artifact and image identities; keep one T02 journal. Initially
+  exercise this with a synthetic process and the existing HTTP fixture, not
+  the product.
+- **Done when:** duration and correlated-event holds execute through `run`;
+  observed ordering and timing, raw evidence and a single terminal outcome
+  are retained. Tests cover missing events, timeout, actor failure and cleanup,
+  including a failure during teardown preserving the primary outcome. A
+  fixture-only pass is explicitly labeled and never reported as client parity.
+- The later interoperability tier uses this same supervisor and journal to
+  manage the isolated server and simulated or real peers, not an independent
+  process launcher or result file. Keep local-only connectivity and prove
+  isolation for the chosen topology before starting actors; the current
+  loopback-only descriptor does not yet describe a multi-container network.
+
+### 4. Add suite-scoped host audio lifecycle (E02)
+
+- Run the host-side controller where it can access the approved Docker host's
+  virtual audio state; a remote Docker context alone does not provide access to
+  that host's `/proc` files. Coordinate cooperating suites with the existing
+  lease, resolve virtual devices, retain recovery state, set and restore the
+  loopback timer, and attach only the needed virtual devices to the disposable
+  container. Keep execution offline by default and do not mount unrelated host
+  resources. The trusted host has no audio workload to protect.
+- **Done when:** on the approved host, normal completion and an interrupted
+  run both leave a usable or explicitly recoverable timer/container state;
+  concurrent cooperating suites cannot claim the same resources. Verify
+  cleanup and report errors without discarding the original failure. No
+  separate privileged service or elaborate hostile-test defense is required.
+
+### 5. Port and prove the audio workers (E04)
+
+- Implement the Rust dummy clock, stereo feeder and recorder, and connect them
+  to the supervisor and independent verifier. Reconcile the client's exact
+  ALSA setters and blocking/mmap behavior with the C probe's `*_near` setters
+  and nonblocking opens. Preserve raw PCM and negotiated parameters.
+- **Done when:** C and Rust results are compared on the approved host in two
+  fresh containers for both cables, normal/swapped markers and silence, with
+  clock health and cleanup recorded. A nonconstant signal and independent
+  checks detect channel swaps, gaps and duplicates, including a deliberate
+  corruption test. The existing 8192-frame repeating verifier alone cannot
+  establish detection of loss of a full period. Keep the C probe and evidence
+  until the comparison is reviewed.
+
+### 6. Supply the client-facing peer interfaces (E05, T04, T06)
+
+- Extend the local scripted HTTP peer to handle the real client's registration
+  and subsequent requests required by the chosen cases. Add the minimum
+  WebSocket and UDP fixture interfaces needed to start and observe the client,
+  with literal independent wire expectations and bounded lifecycle controls.
+  Follow the [T04](../archive/testing/client-cloud-websocket-cases.md) and
+  [T06](../archive/testing/client-udp-cases.md) handoffs; do not use production
+  services or product serializers/codecs as the oracle.
+- **Done when:** peer self-tests exercise expected and unexpected traffic,
+  malformed input, raw observations, hold/release, missing-event deadlines and
+  teardown. Demonstrate that the required fixture interfaces can be started,
+  observed and stopped by the runner. Do not claim the complete T04/T06 case
+  inventories are implemented.
+- The later T04 extension adds scripted WebSocket/Primus peer operations for
+  multiple connections, observed room/message events, raw text frames,
+  controlled disconnects and reconnects. T02 owns lifecycle, correlation and
+  the terminal result; T04 owns fixture protocol and independent literals.
+  Define the control interface and self-test its framing, bounded waits,
+  unexpected traffic and verified shutdown before using it as a case actor.
+
+### 7. Integrate and observe the unmodified client (E06)
+
+- Launch the verified reference executable with a case-owned configuration,
+  local URLs and explicit virtual PCM names. Wire fixture and client
+  observations into the scheduler and journal; reserve the client's fixed UDP
+  port `9991` inside its network namespace. The client is long-running, so
+  supervise its whole process tree and use externally observed readiness
+  rather than process liveness or a fixed sleep.
+- **Done when:** a case can establish the declared client and fixture
+  readiness, capture actual request/response, process and audio evidence, and
+  tear down the client, peers, clock and resources. Missing capabilities,
+  unexpected behavior and cleanup failures have distinct, truthful outcomes.
+
+### 8. Execute and replay the E06 cases on the host (E06)
+
+- Run one elapsed-duration hold and one bounded observed-event release using
+  the unchanged reference, then repeat each from an equivalent clean
+  environment. The event case must use a real observed client/peer event that
+  can occur while the response is held, not a synthetic continue event or a
+  response-dependent circular trigger. Specify the expected client behavior
+  and independent assertion for each case before running.
+- **Done when:** both cases satisfy their declared client observations,
+  release ordering and timing tolerance; raw evidence, artifact/environment
+  identity, outcome and verified cleanup are retained for every attempt.
+  Record differences and failures. A hold is not evidence that the client has
+  an application timeout: characterize actual behavior and keep watchdog
+  `case_timeout` separate.
+
+### 9. Complete the broader first regression slice (R02-6)
+
+- Extend the fixtures and independent oracles as necessary for local
+  registration and WebSocket room/command traffic, marked two-channel ALSA
+  input, independent UDP observation and remote audio playback, a measured
+  mute or gain change, and status capture. Use the
+  [suite implementation sequence](client-suite-implementation.md) and its
+  T05/T08 handoffs for command and signal expectations.
+- **Done when:** the unchanged reference satisfies every declared external
+  predicate, raw protocol/audio evidence and cleanup are retained, and a
+  replay from an equivalent environment is recorded. Report any missing
+  prerequisite as `blocked`; do not infer audio or command success from process
+  liveness. Release-gate calibration and five planned reference replays remain
+  later work (E08), not a claim made by this slice.
+
+**Next task:** Task 2. E07 diagnostics, E08 longer continuity/soak and the
+remaining regression inventory follow the slice unless a prerequisite above
+specifically requires part of them.
+
+### Later: T02/T04 support for Nation2 W03
+
+The [suite implementation plan](client-suite-implementation.md#t02-and-t04-reusable-chat-interoperability-support)
+owns the staged work, case matrix and acceptance criteria. This is a later,
+optional cross-repository tier, not a prerequisite for E06 or Rust-only
+parity. Nation2 W03 owns interoperability verification and its actual
+ActionHero/browser test setup. A scripted T04 server is useful for independent
+Rust characterization but cannot establish compatibility with the actual
+Nation2 service.
+
+Extend T02's existing `run` path to supervise the required local actors and
+fixture controls, using one case description, one journal, and one terminal
+outcome. Before launch, pin each actor's implementation and source/artifact
+identity, validate dependencies and bounded readiness, and verify isolation
+of all network, DB, Redis and filesystem targets. Nation2's W01 must provide
+the approved disposable service environment before its real server is
+started. Block on a missing isolation proof or dependency, not on the
+assumption that a container alone is isolated.
+
+For each attempt record actor roles and whether each is an actual
+implementation, instrumented component, or simulator; raw correlated frames,
+commands and observations; independently declared expectations; deadlines;
+and verified teardown. Classify fixture/actor failures separately from
+behavior mismatches and timeouts, retain the first failure if cleanup also
+fails, and never turn a fixture-only pass into an interoperability result.
+Protect synthetic secrets and use case-owned files only. T04 does not replace
+Nation2's handlers with a mock when W03 claims actual-server coverage.
 
 ## Spike findings to carry forward
 
@@ -296,9 +511,10 @@ diagnostic evidence, not an invented latency SLA.
 
 ## Implementation handoffs
 
-These are scoped tasks for implementation agents. Do not start a dependent
-task until its listed prerequisites are available; tasks may report `blocked`
-with evidence rather than inventing a capability.
+These are the existing ownership and acceptance contracts for the
+[sequential tasks](#execution-sequence-from-here-to-a-client-run) above. Do not
+start a dependent task until its listed prerequisites are available; tasks may
+report `blocked` with evidence rather than inventing a capability.
 
 **Progress:** E01 has a standalone Rust package, validated example descriptors,
 literal HTTP scripts and the T02 result codes. E02 has a cooperative

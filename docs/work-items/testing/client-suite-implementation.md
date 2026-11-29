@@ -104,6 +104,11 @@ Docker for the spike; VM-specific assumptions in the historical T02/T07
 handoffs and stages below need an explicit container/host redesign before
 their isolation gates can pass.
 
+The [Rust environment controller plan](rust-environment-controller.md)
+defines that redesign, the ALSA probe port, case-driven scheduling, and the
+runner/peer ownership boundaries. It is an implementation plan, not evidence
+that these stages have passed.
+
 | Stage | Work items and proposed paths | Prerequisites / exit criteria |
 | --- | --- | --- |
 | 0. Freeze reference | T01 artifact manifests, lock/source bundle, native image and offline build procedure; proposed `tools/client-regression/build/`. | Pin source/worktree, toolchain, native libraries and `pedal-board`; build and identify immutable release reference; verify embedded hash, architecture and digest. Stop if exact dependencies or offline build cannot be reproduced. |

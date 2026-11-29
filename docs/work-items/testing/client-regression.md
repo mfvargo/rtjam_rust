@@ -23,6 +23,7 @@ distribution is tracked separately in [A15](../architecture/next-analysis.md#a15
 | --- | --- |
 | Reference executable, build inputs, and offline reproducibility | [Build baseline](../archive/testing/client-build-baseline.md) |
 | VM isolation, per-case resources, runner lifecycle, and observation journal | [Runner design](../archive/testing/client-test-runner.md) |
+| Proving VM isolation and the two-cable ALSA topology | [VM/ALSA feasibility spike](vm-alsa-feasibility-spike.md) |
 | CLI, settings, and safe administrative behavior cases | [CLI/config/admin plan](../archive/testing/client-config-admin-cases.md) |
 | Local registration, service ping, WebSocket envelopes, and reconnect/fault cases | [Cloud/WebSocket cases](../archive/testing/client-cloud-websocket-cases.md) |
 | Sound command IDs, decoding/routes, and unit status schemas | [Command/status cases](../archive/testing/client-command-status-cases.md) |

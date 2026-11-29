@@ -239,7 +239,8 @@ is `behavior_mismatch`; inconsistent unchanged reference behavior is
 
 ## Implementation work breakdown
 
-Paths are proposed for T11 reconciliation; they do not exist yet.
+The [T11 implementation plan](../../testing/client-suite-implementation.md) consolidates
+these proposed paths; they do not exist yet.
 
 | Work item | Proposed path | Dependencies | Acceptance |
 | --- | --- | --- | --- |
@@ -248,7 +249,7 @@ Paths are proposed for T11 reconciliation; they do not exist yet.
 | T09-I3: raw-I/O backend decision | `src/hw_control/` proposed private adapter plus `tools/client-regression/cases/pi_os/` | T09-I2; explicit product-owner approval if code seam needed | Either keep original calls and use a proven kernel simulator, or isolate only low-level raw calls with production-real defaults. Must not move/mask command, scan, register, ADC, pot, or light behavior. |
 | T09-I4: hardware decision cases | `tools/client-regression/cases/pi_os/codec_lights/` | T09-I2 or approved T09-I3; T01 dependency revision | Captures initialization, ADC, pot, register mapping, scan modes, gain messages, light thresholds/blink, and failures with ordered raw-I/O journals. |
 | T09-I5: seam/default parity proof | `tools/client-regression/cases/pi_os/default_parity/` | T01 pre-seam reference; T02; approved raw-I/O backend | Re-runs the unchanged non-Pi process slice before/after seam extraction and verifies production mode uses real `rppal`; no regression in default startup, ALSA, identity, or messages. |
-| T09-I6: T03/T11 OS integration | T03-owned safe fixtures and T11 implementation index | T03 handoff; T09 identity/environment report; T01-T10 integration | Reuses allowlisted process/file fixtures and synthetic identity; final C11/C12 owner map has no duplicate or unsafe host operation. |
+| T09-I6: T03/T11 OS integration | T03-owned safe fixtures and [T11 implementation plan](../../testing/client-suite-implementation.md) | T03 handoff; T09 identity/environment report; T01-T10 integration | Reuses allowlisted process/file fixtures and synthetic identity; final C11/C12 owner map has no duplicate or unsafe host operation. |
 
 ## Open evidence and limits
 
@@ -265,30 +266,31 @@ Paths are proposed for T11 reconciliation; they do not exist yet.
 - Non-Pi ALSA runs validate only the no-hardware branch. No case claims
   physical GPIO, I2C, ADC accuracy, analog gain, Pi overlay correctness, or
   electrical behavior.
-- T03 owns safe admin fixtures, T05 command fields, T07 ALSA, and T11 parent
-  index/integration changes. No root/index edits or product seam is authorized
-  by this planning handoff.
+- T03 owns safe admin fixtures, T05 command fields, and T07 ALSA. T11 parent
+  index/integration changes are complete. No product seam is authorized by
+  this planning handoff.
 
 ## Implementation map
 
 | Behavior | Primary source |
 | --- | --- |
-| GPIO availability and client hardware-thread gate | [client](../../src/sound/client.rs) `init_hardware_control`; [status light](../../src/hw_control/status_light.rs) `has_lights` |
-| Engine commands and light-message production | [JamEngine](../../src/sound/jam_engine.rs) `InputGain`, `HeadphoneGain`, `send_status`, `process_param_command` |
-| Worker, message handling, and scan loop | [hardware worker](../../src/hw_control/hw_control_thread.rs) `hw_control_thread` |
-| Pin mapping, colors, blink, and power thresholds | [StatusLight](../../src/hw_control/status_light.rs) `StatusLight::new`, `set`, `power`, `HardwareMessage` |
-| Device-name scan selection, I2C reset/register/ADC/gain operations | [CodecControl](../../src/hw_control/codec_control.rs) `ScanMode::new`, `CodecControl::new`, `update_volumes`, `adc_scan_inputs`, `update_input_one_gain`, `update_input_two_gain`, `update_headphone_gain` |
-| ADC normalization/filter and pot thresholds | [AdcValue](../../src/hw_control/adc_value.rs) `set_value`; [PotValue](../../src/hw_control/pot_value.rs) `set_value`, `get_norm_value` |
-| OS MAC identity and fixture-owned commands | [MAC helper](../../src/utils.rs) `get_my_mac_address`; [T03 cases](client-config-admin-cases.md) |
-| Hardware installation boundary, not a test oracle | [Hardware architecture](../architecture/hardware-control.md); overlay build files are not changed by this plan |
+| GPIO availability and client hardware-thread gate | [client](../../../../src/sound/client.rs) `init_hardware_control`; [status light](../../../../src/hw_control/status_light.rs) `has_lights` |
+| Engine commands and light-message production | [JamEngine](../../../../src/sound/jam_engine.rs) `InputGain`, `HeadphoneGain`, `send_status`, `process_param_command` |
+| Worker, message handling, and scan loop | [hardware worker](../../../../src/hw_control/hw_control_thread.rs) `hw_control_thread` |
+| Pin mapping, colors, blink, and power thresholds | [StatusLight](../../../../src/hw_control/status_light.rs) `StatusLight::new`, `set`, `power`, `HardwareMessage` |
+| Device-name scan selection, I2C reset/register/ADC/gain operations | [CodecControl](../../../../src/hw_control/codec_control.rs) `ScanMode::new`, `CodecControl::new`, `update_volumes`, `adc_scan_inputs`, `update_input_one_gain`, `update_input_two_gain`, `update_headphone_gain` |
+| ADC normalization/filter and pot thresholds | [AdcValue](../../../../src/hw_control/adc_value.rs) `set_value`; [PotValue](../../../../src/hw_control/pot_value.rs) `set_value`, `get_norm_value` |
+| OS MAC identity and fixture-owned commands | [MAC helper](../../../../src/utils.rs) `get_my_mac_address`; [T03 cases](client-config-admin-cases.md) |
+| Hardware installation boundary, not a test oracle | [Hardware architecture](../../../architecture/hardware-control.md); overlay build files are not changed by this plan |
 
 ## Related docs
 
-- [Suite architecture](client-regression.md): fake boundaries and isolation.
-- [Coverage map](client-regression-coverage.md): C11 and C12 ownership.
-- [Planning tasks](client-regression-planning.md): T09 scope and T11
-  integration ownership.
-- [Hardware control](../architecture/hardware-control.md): source map and
+- [Suite architecture](../../testing/client-regression.md): fake boundaries and isolation.
+- [Coverage map](../../testing/client-regression-coverage.md): C11 and C12 ownership.
+- [Planning tasks](client-regression-planning.md): T09 scope.
+- [Implementation plan](../../testing/client-suite-implementation.md): integrated C11/C12
+  ownership and seam-approval requirements.
+- [Hardware control](../../../architecture/hardware-control.md): source map and
   current GPIO/I2C ownership.
 - [CLI/config/admin cases](client-config-admin-cases.md): safe process, file,
   and synthetic-identity controls.

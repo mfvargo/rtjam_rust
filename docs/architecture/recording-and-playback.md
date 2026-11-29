@@ -98,9 +98,9 @@ Their first/final packet treatment and channel ordering need deeper verification
 
 ## Deeper analysis
 
-[A10](next-analysis.md#a10-recording-file-format-and-catalog) completes dump
+[A10](../work-items/architecture/next-analysis.md#a10-recording-file-format-and-catalog) completes dump
 framing, recording state, and catalog semantics.
-[A11](next-analysis.md#a11-playback-seek-and-exports) completes playback/EOF/
+[A11](../work-items/architecture/next-analysis.md#a11-playback-seek-and-exports) completes playback/EOF/
 seek/export behavior. These can be inspected independently; reconcile shared
 format assumptions during final integration.
 

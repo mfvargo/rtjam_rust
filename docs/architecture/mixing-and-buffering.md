@@ -97,9 +97,9 @@ by default. Tempo ownership remains in the broadcast server, not this renderer.
 
 ## Deeper analysis
 
-[A04](next-analysis.md#a04-mixing-channel-assignment-and-buffering) supplies
+[A04](../work-items/architecture/next-analysis.md#a04-mixing-channel-assignment-and-buffering) supplies
 numeric, slot-reuse, and buffer-state contracts.
-[A06](next-analysis.md#a06-audio-timing-and-resource-boundaries) addresses
+[A06](../work-items/architecture/next-analysis.md#a06-audio-timing-and-resource-boundaries) addresses
 resource/timing implications, without changing algorithms during investigation.
 
 ## Related docs

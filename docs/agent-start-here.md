@@ -5,10 +5,10 @@ This repository supplies a Rust library, a sound-device client, a room
 broadcast server, recording/export tools, and Raspberry Pi hardware support.
 The rtjam-nation web UI and service are external; this is not their source tree.
 
-**Status:** first-pass architecture and navigation scaffold, reviewed on `v2`
-at source baseline `d8c81d1`. Paths and the principal flows are code-verified;
-complete behavioral contracts, platform support, and runtime performance are
-not yet verified. `v2` is the documentation branch, not a new feature contract.
+**Status:** current architecture and navigation reference, source-checked at
+baseline `d8c81d1`. Paths and principal flows are code-verified; behavioral,
+platform, and runtime-performance claims are qualified in their owning specs.
+`v2` is the documentation branch, not a new feature contract.
 
 ## How to use this map
 
@@ -22,6 +22,10 @@ not yet verified. `v2` is the documentation branch, not a new feature contract.
 5. If the map does not resolve ownership, perform a targeted search and record
    the missing route. The map is a starting point, not permission to skip
    directly dependent callers, tests, or contracts.
+
+See the [work-item index](work-items/README.md) for active plans and completed
+work-item archives; those documents describe proposed work, not authoritative
+current behavior.
 
 ## System boundaries
 
@@ -42,26 +46,28 @@ not yet verified. `v2` is the documentation branch, not a new feature contract.
 
 | Task or symptom | Read | Start in code |
 | --- | --- | --- |
-| Client regression environment, ALSA parity coverage, or test-plan handoffs | [Client regression strategy](testing/client-regression.md), then its coverage/task index | Current client source owners linked there; dedicated local peers/virtual ALSA and reference comparison are proposed, not implemented |
-| Build, CLI, configuration, service launch, updates, or test selection | [Runtime and development](architecture/runtime-and-development.md) | [entrypoints](../examples/), [manifest](../Cargo.toml), [configuration](../src/common/config.rs) |
+| Client regression environment, ALSA parity coverage, or test-plan handoffs | [Client regression work items](work-items/testing/client-regression.md), then its coverage and implementation plan | Current client source owners linked there; detailed handoffs are archived and the dedicated local peers/virtual ALSA suite is not implemented |
+| Build, CLI, configuration, service launch, updates, or test selection | [Runtime and development](architecture/runtime-and-development.md) | [entrypoints](../examples), [manifest](../Cargo.toml), [configuration](../src/common/config.rs) |
 | Client startup, thread lifecycle, JACK/ALSA callbacks, or stopping audio | [Sound client](architecture/sound-client.md) | [client orchestration](../src/sound/client.rs), then the named backend |
 | Local monitoring, outbound mute, tuning, pedal loading, or effect integration | [Sound client](architecture/sound-client.md) | [JamEngine](../src/sound/jam_engine.rs); algorithms are external |
 | Mixer gain/pan/mute, channel assignment, jitter, or click rendering | [Mixing and buffering](architecture/mixing-and-buffering.md) | [Mixer](../src/sound/mixer.rs), [ChannelMap](../src/sound/channel_map.rs), [JitterBuffer](../src/sound/jitter_buffer.rs) |
 | UDP packet layout, encoding, socket behavior, or timestamp/sequence meaning | [Audio transport](architecture/audio-transport.md) | [JamMessage](../src/common/jam_packet.rs), [JamSocket](../src/sound/jam_socket.rs) |
 | Registration, REST calls, WebSocket envelopes, reconnect, or token lifecycle | [Control plane](architecture/control-plane.md) | [JamNationApi](../src/common/jam_nation_api.rs), [Room](../src/common/room.rs), [WebSocket worker](../src/common/websocket.rs) |
-| Sound command IDs/payloads or telemetry fields | [Control plane: Commands and status](architecture/control-plane.md#commands-and-status); regression cases in [T05](testing/client-command-status-cases.md) | [ParamMessage](../src/sound/param_message.rs), [client routing](../src/sound/client.rs), [engine dispatch](../src/sound/jam_engine.rs) |
+| Sound command IDs/payloads or telemetry fields | [Control plane: Commands and status](architecture/control-plane.md#commands-and-status); regression planning in [T05](work-items/archive/testing/client-command-status-cases.md) | [ParamMessage](../src/sound/param_message.rs), [client routing](../src/sound/client.rs), [engine dispatch](../src/sound/jam_engine.rs) |
 | Room command IDs/payloads | [Control plane: Commands and status](architecture/control-plane.md#commands-and-status) | [RoomCommandMessage](../src/server/cmd_message.rs), [server routing](../src/server/broadcast_server.rs) |
 | Server forwarding, membership, separate/mixed mode, latency, or tempo | [Broadcast server](architecture/broadcast-server.md) | [audio worker](../src/server/audio_thread.rs), [PlayerList](../src/server/player_list.rs), [RoomMixer](../src/server/room_mixer.rs) |
 | Record/save/delete/list, dump format, seek/playback, WAV, or CSV | [Recording and playback](architecture/recording-and-playback.md) | [packet files](../src/common/packet_stream.rs), [catalog](../src/common/recording.rs), [PlaybackMixer](../src/server/playback_mixer.rs) |
 | GPIO lights, codec gain, knobs/ADC, or I2S overlay selection | [Hardware control](architecture/hardware-control.md) | [hardware worker](../src/hw_control/hw_control_thread.rs), [CodecControl](../src/hw_control/codec_control.rs) |
 | Timing/resource investigation across audio paths | Start with the affected sound, mixing, or server spec; then [Audio transport](architecture/audio-transport.md#timing-and-statistics) if shared timing is implicated | [MicroTimer/StreamTimeStat](../src/common/stream_time_stat.rs); callback/worker owner above |
-| Completing specifications or assigning deeper investigations | [Next analysis](architecture/next-analysis.md) | Bounded task cards, not an implementation backlog |
+| Completing specifications or assigning deeper investigations | [Next analysis work items](work-items/architecture/next-analysis.md) | Bounded investigation cards; current behavior remains in the architecture specs |
 
 ## Authority and maintenance
 
-Implementation defines current behavior. Older prose may describe intent or an
-earlier version: the [README](../README.md) says recording is not ported, but
-server recording/playback paths exist; the [Pi launcher](pi-scripts/jackrun.bash)
+Use this map and its linked area specs as the source of truth for repository
+ownership, navigation, and documented current behavior at the stated source
+baseline. Implementation defines behavior; older prose may describe intent or
+an earlier version: the [README](../README.md) says recording is not ported,
+but server recording/playback paths exist; the [Pi launcher](pi-scripts/jackrun.bash)
 currently invokes ALSA, not JACK.
 
 Keep one primary owner for each contract in the area specs. Link to it from

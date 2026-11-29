@@ -108,11 +108,11 @@ separate from service pings and WebSocket housekeeping.
 
 ## Deeper analysis
 
-- [A02](next-analysis.md#a02-client-lifecycle-and-audio-backends): exact startup,
+- [A02](../work-items/architecture/next-analysis.md#a02-client-lifecycle-and-audio-backends): exact startup,
   recovery, termination, and device/callback contracts.
-- [A03](next-analysis.md#a03-engine-input-effects-and-monitoring): engine
+- [A03](../work-items/architecture/next-analysis.md#a03-engine-input-effects-and-monitoring): engine
   integration and effect dependency boundary.
-- [A06](next-analysis.md#a06-audio-timing-and-resource-boundaries): measured versus
+- [A06](../work-items/architecture/next-analysis.md#a06-audio-timing-and-resource-boundaries): measured versus
   source-inferred timing/resource constraints.
 
 ## Related docs

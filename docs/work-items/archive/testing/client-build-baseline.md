@@ -4,7 +4,7 @@
 
 Define how to select, build, freeze, identify, and replay the reference and
 candidate `rtjam_sound` executables for the
-[client regression suite](client-regression.md). This is a build-artifact
+[client regression suite](../../testing/client-regression.md). This is a build-artifact
 plan, not a recorded successful build. It covers the Linux/ALSA baseline first;
 JACK runtime coverage and claims about other targets are explicitly out of
 scope.
@@ -16,7 +16,7 @@ uncreated/unverified implementation prerequisites.
 This plan defines a Linux executable build for behavior comparison, not the
 production release package. Whether to test only the executable or also a
 container image is an open decision tracked by
-[A15](../architecture/next-analysis.md#a15-runtime-packaging-and-distribution-direction);
+[A15](../../architecture/next-analysis.md#a15-runtime-packaging-and-distribution-direction);
 do not treat the T01 build recipe as selecting native distribution.
 
 ## Source-backed constraints
@@ -27,15 +27,15 @@ do not treat the T01 build recipe as selecting native distribution.
   the initial reference from this source commit so `VERGEN_GIT_SHA` identifies
   the same code baseline recorded by the architecture docs. Reconfirm the
   source tree at capture time.
-- [Cargo.toml](../../Cargo.toml) has wildcard versions for `json`,
+- [Cargo.toml](../../../../Cargo.toml) has wildcard versions for `json`,
   `byteorder`, and `reqwest`, plus `pedal-board` from a moving Git `master`
-  branch. The tracked [.gitignore](../../.gitignore) excludes `/Cargo.lock`.
+  branch. The tracked [.gitignore](../../../../.gitignore) excludes `/Cargo.lock`.
   A source commit alone therefore does not identify the resolved Rust graph.
-- [rust-toolchain.toml](../../rust-toolchain.toml) selects the floating
+- [rust-toolchain.toml](../../../../rust-toolchain.toml) selects the floating
   `stable` channel; it does not identify an exact `rustc`/Cargo release.
-- [build.rs](../../build.rs) runs `vergen(Config::default())`, and
-  [utils.rs](../../src/utils.rs) reads the build-time `VERGEN_GIT_SHA`.
-  [rtjam_sound](../../examples/rtjam_sound.rs) exposes that value through its
+- [build.rs](../../../../build.rs) runs `vergen(Config::default())`, and
+  [utils.rs](../../../../src/utils.rs) reads the build-time `VERGEN_GIT_SHA`.
+  [rtjam_sound](../../../../examples/rtjam_sound.rs) exposes that value through its
   `--version` option. Build identity is observable and must be checked, not
   normalized away.
 - The package's dependencies include ALSA, JACK, OpenSSL, and `rppal`, without
@@ -129,7 +129,7 @@ Provision a digest-addressed Linux VM image with, at minimum:
   manifest and current lock;
 - the frozen Rust registry/Git dependency sources and offline Cargo config;
 - the virtual audio kernel/userspace and peer tools required by
-  [the environment strategy](client-regression.md#recommended-dedicated-environment).
+  [the environment strategy](../../testing/client-regression.md#recommended-dedicated-environment).
 
 Keep package-version inventory and image digest with the artifact. Package
 names alone are insufficient to recreate a native ABI. Use the same image
@@ -253,12 +253,13 @@ a source refactor.
 
 ## Related docs
 
-- [Suite architecture](client-regression.md): environment, parity rules, and
+- [Suite architecture](../../testing/client-regression.md): environment, parity rules, and
   build-input requirements.
-- [Coverage map](client-regression-coverage.md): C02 identity/startup cases.
-- [Planning tasks](client-regression-planning.md): T01 provenance plan and T11
-  implementation integration.
+- [Coverage map](../../testing/client-regression-coverage.md): C02 identity/startup cases.
+- [Planning tasks](client-regression-planning.md): T01 provenance handoff.
+- [Implementation plan](../../testing/client-suite-implementation.md): integrated suite
+  sequence and artifact gate.
 - [Runner design](client-test-runner.md): T02 runtime isolation and per-case
   execution environment.
-- [Runtime and development](../architecture/runtime-and-development.md):
+- [Runtime and development](../../../architecture/runtime-and-development.md):
   Cargo target ownership, native dependency boundary, and current build claims.

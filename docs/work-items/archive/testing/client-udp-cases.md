@@ -5,7 +5,7 @@
 Specify external UDP observations for client coverage C06: packet bytes,
 destination and room state, server replies, remote-player assignment, and
 network fault characterization. The unmodified client and
-[JamMessage](../../src/common/jam_packet.rs) define current behavior. This is
+[JamMessage](../../../../src/common/jam_packet.rs) define current behavior. This is
 a test handoff, not a new protocol specification or a claim that the cases
 have run.
 
@@ -211,7 +211,8 @@ characterizes it. No retry-until-green.
 
 ## Implementation work breakdown
 
-Paths are proposed for T11 reconciliation; they do not exist yet.
+The [T11 implementation plan](../../testing/client-suite-implementation.md) consolidates
+these proposed paths; they do not exist yet.
 
 | Work item | Proposed path | Dependencies | Acceptance |
 | --- | --- | --- | --- |
@@ -220,7 +221,7 @@ Paths are proposed for T11 reconciliation; they do not exist yet.
 | T06-I3: client transmit/echo/room cases | `tools/client-regression/cases/udp/transmit/`, `room/` | T01 artifact; T02 supervisor; T04 command/peer path; T07 live client startup | TX, header reply, switch/disconnect/reconnect cases run against the reference and candidate; assertions preserve packet bytes except declared volatile timestamp fields. |
 | T06-I4: remote-ID/slot/expiry cases | `tools/client-regression/cases/udp/players/` | T02; T04; T07; T06-I1/I2; T05 status schema | Cases observe slot and status effects through outgoing status and independently recorded packet stimuli; capacity, reuse, duplicate-source ID, expiry, and sequence outcomes are reference-backed. |
 | T06-I5: malformed and fault schedules | `tools/client-regression/cases/udp/faults/` | T02 teardown; T04/T07; T06-I2; T10 integration | Length, loss/burst/restart and debug/release overflow cases are isolated, bounded, and produce raw evidence; VM isolation prevents any external datagram. |
-| T06-I6: suite routing integration | T11-owned test-plan index and implementation plan | T01-T10 handoffs, including T06 case implementations/design | C06 in the coverage map and architecture index link to the final executable cases; unresolved behavior, OS-specific limits, and external-service gaps remain explicit. |
+| T06-I6: suite routing integration | [T11 implementation plan](../../testing/client-suite-implementation.md) and parent indexes | T01-T10 handoffs, including T06 case designs | C06 in the coverage map and architecture index link to the planned cases; unresolved behavior, OS-specific limits, and external-service gaps remain explicit. |
 
 ## Unresolved evidence and limits
 
@@ -235,31 +236,32 @@ Paths are proposed for T11 reconciliation; they do not exist yet.
 - Source address is ignored by current client receive logic. The test records
   this fact and does not decide whether a future protocol should authenticate
   room senders.
-- The planning-task index and parent coverage/index integration remain owned
-  by T11 per the task handoff convention; do not treat a T06 document as
-  executed or implementation-ready test code.
+- The planning-task index and parent coverage/index integration are complete
+  in T11. This T06 handoff remains a case design, not executed or implemented
+  test code.
 
 ## Implementation map
 
 | Behavior | Primary source |
 | --- | --- |
-| Header fields, lengths, endian operations, audio conversion | [JamMessage](../../src/common/jam_packet.rs) `JAM_HEADER_SIZE`, `JAM_BUF_SIZE`, `encode_audio`, `decode_audio`, `set_nbytes`, `is_valid` |
-| UDP bind, TOS, nonblocking socket, destination and sequence state | [JamSocket](../../src/sound/jam_socket.rs) `new`, `connect`, `disconnect`, `send`, `recv`; [socket constructor](../../src/common/sock_with_tos.rs) `new` |
-| Room connect/disconnect and send/receive engine flow | [JamEngine](../../src/sound/jam_engine.rs) `connect`, `disconnect`, `read_network`, `send_my_audio`, `process_param_command` |
-| Remote ID assignment and expiry | [ChannelMap](../../src/sound/channel_map.rs) `get_loc_channel`, `prune`; [Player](../../src/common/player.rs) `update`, `is_old`, `EXPIRATION_IN_MICROSECONDS`, `EMPTY_SLOT` |
-| Observable player/status fields and signal consequence | [level status producer](../../src/sound/jam_engine.rs) `build_level_event`; [mixer](../../src/sound/mixer.rs) `add_to_channel`, `get_depth_in_msec` |
+| Header fields, lengths, endian operations, audio conversion | [JamMessage](../../../../src/common/jam_packet.rs) `JAM_HEADER_SIZE`, `JAM_BUF_SIZE`, `encode_audio`, `decode_audio`, `set_nbytes`, `is_valid` |
+| UDP bind, TOS, nonblocking socket, destination and sequence state | [JamSocket](../../../../src/sound/jam_socket.rs) `new`, `connect`, `disconnect`, `send`, `recv`; [socket constructor](../../../../src/common/sock_with_tos.rs) `new` |
+| Room connect/disconnect and send/receive engine flow | [JamEngine](../../../../src/sound/jam_engine.rs) `connect`, `disconnect`, `read_network`, `send_my_audio`, `process_param_command` |
+| Remote ID assignment and expiry | [ChannelMap](../../../../src/sound/channel_map.rs) `get_loc_channel`, `prune`; [Player](../../../../src/common/player.rs) `update`, `is_old`, `EXPIRATION_IN_MICROSECONDS`, `EMPTY_SLOT` |
+| Observable player/status fields and signal consequence | [level status producer](../../../../src/sound/jam_engine.rs) `build_level_event`; [mixer](../../../../src/sound/mixer.rs) `add_to_channel`, `get_depth_in_msec` |
 
 ## Related docs
 
-- [Suite architecture](client-regression.md): parity, isolation, and oracle
+- [Suite architecture](../../testing/client-regression.md): parity, isolation, and oracle
   independence.
-- [Coverage map](client-regression-coverage.md): C06 scope and adjacent T07/T08
+- [Coverage map](../../testing/client-regression-coverage.md): C06 scope and adjacent T07/T08
   coverage.
-- [Planning tasks](client-regression-planning.md): T06 source scope and T11
-  integration ownership.
-- [Audio transport](../architecture/audio-transport.md): shared packet and
+- [Planning tasks](client-regression-planning.md): T06 source scope.
+- [Implementation plan](../../testing/client-suite-implementation.md): integrated suite
+  routing and execution order.
+- [Audio transport](../../../architecture/audio-transport.md): shared packet and
   socket implementation map.
-- [Mixing and buffering](../architecture/mixing-and-buffering.md): paired
+- [Mixing and buffering](../../../architecture/mixing-and-buffering.md): paired
   remote slots, queued samples, and signal-path ownership.
 - [Command/status cases](client-command-status-cases.md): `levelEvent` and
   `players[]` field shape.

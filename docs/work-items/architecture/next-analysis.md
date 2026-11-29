@@ -76,17 +76,17 @@ backlog. Record completed/blocked states here in the integration pass.
 
 ## A01: Build, configuration, and launch
 
-- **Scope/output:** Complete [runtime and development](runtime-and-development.md)
+- **Scope/output:** Complete [runtime and development](../../architecture/runtime-and-development.md)
   Architecture and ownership, Build and launch, Configuration, Deployment
   boundary, and corresponding implementation rows. Leave Validation surfaces
   to A13.
-- **Start:** [Cargo.toml](../../Cargo.toml),
-  [rust-toolchain.toml](../../rust-toolchain.toml), [build.rs](../../build.rs),
-  [Makefile](../../Makefile), [sound CLI](../../examples/rtjam_sound.rs),
-  [broadcast CLI](../../examples/rtjam_broadcast.rs),
-  [Config](../../src/common/config.rs), [client](../../src/sound/client.rs)
-  `init_config`, [server](../../src/server/broadcast_server.rs) startup, and
-  the [Pi scripts/services](../pi-scripts/).
+- **Start:** [Cargo.toml](../../../Cargo.toml),
+  [rust-toolchain.toml](../../../rust-toolchain.toml), [build.rs](../../../build.rs),
+  [Makefile](../../../Makefile), [sound CLI](../../../examples/rtjam_sound.rs),
+  [broadcast CLI](../../../examples/rtjam_broadcast.rs),
+  [Config](../../../src/common/config.rs), [client](../../../src/sound/client.rs)
+  `init_config`, [server](../../../src/server/broadcast_server.rs) startup, and
+  the [Pi scripts/services](../../pi-scripts).
 - **Answer:** Which CLI/config/env/working-directory values are consumed where?
   What is default/override/type-error precedence? Which files are created/read,
   and which changes require restart? What exactly do build/install/update
@@ -103,13 +103,13 @@ backlog. Record completed/blocked states here in the integration pass.
 
 ## A02: Client lifecycle and audio backends
 
-- **Scope/output:** Complete [sound client](sound-client.md) Architecture and
+- **Scope/output:** Complete [sound client](../../architecture/sound-client.md) Architecture and
   ownership and Startup and callbacks; add a compact channel/lifecycle table.
-- **Start:** [client.rs](../../src/sound/client.rs) `run`, initialization and
-  backend-start helpers; [sound.rs](../../src/sound.rs) `SoundCallback`;
-  [jack_thread.rs](../../src/sound/jack_thread.rs) `run`, `Notifications`;
-  [alsa_thread.rs](../../src/sound/alsa_thread.rs) device-open/run/write helpers;
-  [alsa_io.rs](../../examples/alsa_io.rs).
+- **Start:** [client.rs](../../../src/sound/client.rs) `run`, initialization and
+  backend-start helpers; [sound.rs](../../../src/sound.rs) `SoundCallback`;
+  [jack_thread.rs](../../../src/sound/jack_thread.rs) `run`, `Notifications`;
+  [alsa_thread.rs](../../../src/sound/alsa_thread.rs) device-open/run/write helpers;
+  [alsa_io.rs](../../../examples/alsa_io.rs).
 - **Answer:** Who owns each channel/state object after startup? What happens on
   registration failure, hardware delay, thread exit, channel disconnection,
   PCM recovery, active JACK shutdown, and StopAudio? Which frame/rate/format
@@ -127,16 +127,16 @@ backlog. Record completed/blocked states here in the integration pass.
 
 ## A03: Engine input, effects, and monitoring
 
-- **Scope/output:** Complete [sound client](sound-client.md) Engine frame path,
+- **Scope/output:** Complete [sound client](../../architecture/sound-client.md) Engine frame path,
   Effects boundary, Connection and status, and their implementation rows.
-- **Start:** [jam_engine.rs](../../src/sound/jam_engine.rs) construction,
+- **Start:** [jam_engine.rs](../../../src/sound/jam_engine.rs) construction,
   `process_inputs`, `send_my_audio`, `check_pedal_board`,
   `process_param_command`, `read_network`, and status methods;
-  [client.rs](../../src/sound/client.rs) LoadBoard routing;
-  [Cargo.toml](../../Cargo.toml) dependency declaration;
-  [pedals.md](../pedals.md), [pedal_sample.json](../pedal_sample.json),
-  [jazz_bass_direct.json](../jazz_bass_direct.json),
-  [tonestack_only.json](../tonestack_only.json).
+  [client.rs](../../../src/sound/client.rs) LoadBoard routing;
+  [Cargo.toml](../../../Cargo.toml) dependency declaration;
+  [pedals.md](../../pedals.md), [pedal_sample.json](../../pedal_sample.json),
+  [jazz_bass_direct.json](../../jazz_bass_direct.json),
+  [tonestack_only.json](../../tonestack_only.json).
 - **Answer:** What is the order and ownership of raw metering, tuning, effects,
   local monitoring, room mute, encoding, and telemetry? How do board replacement
   and in-place commands differ? Which operations are in this tree versus the
@@ -154,16 +154,16 @@ backlog. Record completed/blocked states here in the integration pass.
 
 ## A04: Mixing, channel assignment, and buffering
 
-- **Scope/output:** Flesh out [mixing and buffering](mixing-and-buffering.md),
+- **Scope/output:** Flesh out [mixing and buffering](../../architecture/mixing-and-buffering.md),
   keeping it the canonical shared numeric/assignment/buffer contract.
-- **Start:** [mixer.rs](../../src/sound/mixer.rs),
-  [channel_strip.rs](../../src/sound/channel_strip.rs),
-  [fader.rs](../../src/sound/fader.rs),
-  [channel_map.rs](../../src/sound/channel_map.rs),
-  [jitter_buffer.rs](../../src/sound/jitter_buffer.rs),
-  [click_track.rs](../../src/sound/click_track.rs),
-  [stream_time_stat.rs](../../src/common/stream_time_stat.rs),
-  [utils.rs](../../src/utils.rs), and the `RoomMixer`/`PlaybackMixer` consumers.
+- **Start:** [mixer.rs](../../../src/sound/mixer.rs),
+  [channel_strip.rs](../../../src/sound/channel_strip.rs),
+  [fader.rs](../../../src/sound/fader.rs),
+  [channel_map.rs](../../../src/sound/channel_map.rs),
+  [jitter_buffer.rs](../../../src/sound/jitter_buffer.rs),
+  [click_track.rs](../../../src/sound/click_track.rs),
+  [stream_time_stat.rs](../../../src/common/stream_time_stat.rs),
+  [utils.rs](../../../src/utils.rs), and the `RoomMixer`/`PlaybackMixer` consumers.
 - **Answer:** What are gain/meter/pan units and clamps at each layer? How do
   full versus per-channel mix differ? What are assignment/capacity/expiry/reset
   semantics? What exactly do buffer filling, overrun, partial read, and underrun
@@ -182,13 +182,13 @@ backlog. Record completed/blocked states here in the integration pass.
 
 ## A05: Packet and UDP compatibility
 
-- **Scope/output:** Complete [audio transport](audio-transport.md) Packet
+- **Scope/output:** Complete [audio transport](../../architecture/audio-transport.md) Packet
   surface, Socket and forwarding ownership, and associated implementation rows.
   Leave Timing and statistics to A06.
-- **Start:** [jam_packet.rs](../../src/common/jam_packet.rs),
-  [sock_with_tos.rs](../../src/common/sock_with_tos.rs),
-  [jam_socket.rs](../../src/sound/jam_socket.rs), engine network methods, server
-  packet handling, and [packet_stream.rs](../../src/common/packet_stream.rs)
+- **Start:** [jam_packet.rs](../../../src/common/jam_packet.rs),
+  [sock_with_tos.rs](../../../src/common/sock_with_tos.rs),
+  [jam_socket.rs](../../../src/sound/jam_socket.rs), engine network methods, server
+  packet handling, and [packet_stream.rs](../../../src/common/packet_stream.rs)
   framing consumers.
 - **Answer:** What are field offsets, types, endianness, payload ordering,
   float conversion, and maximum safe frame sizes? Which lengths are accepted
@@ -208,14 +208,14 @@ backlog. Record completed/blocked states here in the integration pass.
 
 ## A06: Audio timing and resource boundaries
 
-- **Scope/output:** Complete [audio transport](audio-transport.md) Timing and
+- **Scope/output:** Complete [audio transport](../../architecture/audio-transport.md) Timing and
   statistics with a bounded timing/resource matrix. Link to other area owners
   rather than rewriting their behavior.
-- **Start:** [common clock](../../src/common.rs),
-  [MicroTimer/StreamTimeStat](../../src/common/stream_time_stat.rs),
-  [Player](../../src/common/player.rs), engine callback paths, JACK/ALSA worker
-  loops, [audio_thread.rs](../../src/server/audio_thread.rs), and
-  [playback_thread.rs](../../src/server/playback_thread.rs).
+- **Start:** [common clock](../../../src/common.rs),
+  [MicroTimer/StreamTimeStat](../../../src/common/stream_time_stat.rs),
+  [Player](../../../src/common/player.rs), engine callback paths, JACK/ALSA worker
+  loops, [audio_thread.rs](../../../src/server/audio_thread.rs), and
+  [playback_thread.rs](../../../src/server/playback_thread.rs).
 - **Answer:** Which clocks/units/cadences drive each loop? Which paths allocate,
   may block, drain an unbounded queue, or invoke dependency work? Where are
   frame/rate assumptions repeated? What happens after late ticks, backward
@@ -234,14 +234,14 @@ backlog. Record completed/blocked states here in the integration pass.
 
 ## A07: Registration, WebSocket, and token lifecycle
 
-- **Scope/output:** Complete [control plane](control-plane.md) Architecture
+- **Scope/output:** Complete [control plane](../../architecture/control-plane.md) Architecture
   and ownership and Registration and chat.
-- **Start:** [jam_nation_api.rs](../../src/common/jam_nation_api.rs),
-  [room.rs](../../src/common/room.rs),
-  [websocket.rs](../../src/common/websocket.rs),
-  [websock_message.rs](../../src/common/websock_message.rs), client registration/
+- **Start:** [jam_nation_api.rs](../../../src/common/jam_nation_api.rs),
+  [room.rs](../../../src/common/room.rs),
+  [websocket.rs](../../../src/common/websocket.rs),
+  [websock_message.rs](../../../src/common/websock_message.rs), client registration/
   ping helpers, server activation, and
-  [ping_thread.rs](../../src/server/ping_thread.rs).
+  [ping_thread.rs](../../../src/server/ping_thread.rs).
 - **Answer:** Which REST methods/payloads/responses alter tokens and room state?
   How do component tokens differ from audio-room/chat tokens? What happens on
   failed/empty/malformed responses and refreshed tokens? Which transport/TLS
@@ -260,11 +260,11 @@ backlog. Record completed/blocked states here in the integration pass.
 
 ## A08: Command and telemetry contracts
 
-- **Scope/output:** Fully specify [control plane](control-plane.md) Commands
+- **Scope/output:** Fully specify [control plane](../../architecture/control-plane.md) Commands
   and status. Split command/status detail into linked sub-docs only if needed
   to keep the parent routeable.
-- **Start:** [param_message.rs](../../src/sound/param_message.rs),
-  [cmd_message.rs](../../src/server/cmd_message.rs), client and engine dispatch,
+- **Start:** [param_message.rs](../../../src/sound/param_message.rs),
+  [cmd_message.rs](../../../src/server/cmd_message.rs), client and engine dispatch,
   server coordinator/audio/playback dispatch, and their JSON status producers.
 - **Answer:** For every enum member, what is the numeric ID, accepted fields/
   coercions/defaults, actual destination, mutation, validation, support status,
@@ -286,14 +286,14 @@ backlog. Record completed/blocked states here in the integration pass.
 
 ## A09: Room membership, modes, and tempo
 
-- **Scope/output:** Flesh out [broadcast server](broadcast-server.md), including
+- **Scope/output:** Flesh out [broadcast server](../../architecture/broadcast-server.md), including
   channel topology and delivery/membership/mode-transition tables.
-- **Start:** [broadcast_server.rs](../../src/server/broadcast_server.rs),
-  [audio_thread.rs](../../src/server/audio_thread.rs),
-  [player_list.rs](../../src/server/player_list.rs),
-  [player.rs](../../src/common/player.rs),
-  [room_mixer.rs](../../src/server/room_mixer.rs),
-  [metronome.rs](../../src/server/metronome.rs).
+- **Start:** [broadcast_server.rs](../../../src/server/broadcast_server.rs),
+  [audio_thread.rs](../../../src/server/audio_thread.rs),
+  [player_list.rs](../../../src/server/player_list.rs),
+  [player.rs](../../../src/common/player.rs),
+  [room_mixer.rs](../../../src/server/room_mixer.rs),
+  [metronome.rs](../../../src/server/metronome.rs).
 - **Answer:** How are recipients created/refreshed/expired, and which identity
   is authoritative? What admission/capacity behavior exists? How do separate
   and mixed mode differ for sender audio, timestamp/beat, silence, queued
@@ -311,11 +311,11 @@ backlog. Record completed/blocked states here in the integration pass.
 
 ## A10: Recording file format and catalog
 
-- **Scope/output:** Complete [recording and playback](recording-and-playback.md)
+- **Scope/output:** Complete [recording and playback](../../architecture/recording-and-playback.md)
   Record and catalog and File framing, plus writer/catalog implementation rows.
   Leave Playback and Exports to A11.
-- **Start:** [packet_stream.rs](../../src/common/packet_stream.rs) writer and
-  reader framing/position methods; [recording.rs](../../src/common/recording.rs);
+- **Start:** [packet_stream.rs](../../../src/common/packet_stream.rs) writer and
+  reader framing/position methods; [recording.rs](../../../src/common/recording.rs);
   coordinator record/stop/save/delete/list branches; audio recording send site;
   packet encoding/chunk-count setters.
 - **Answer:** What exactly is recorded in each room mode? What is truncated/
@@ -336,13 +336,13 @@ backlog. Record completed/blocked states here in the integration pass.
 
 ## A11: Playback, seek, and exports
 
-- **Scope/output:** Complete [recording and playback](recording-and-playback.md)
+- **Scope/output:** Complete [recording and playback](../../architecture/recording-and-playback.md)
   Playback and Exports, plus their implementation rows.
-- **Start:** [playback_thread.rs](../../src/server/playback_thread.rs),
-  [playback_mixer.rs](../../src/server/playback_mixer.rs),
-  [PacketReader](../../src/common/packet_stream.rs) timing/read/seek paths,
-  [rt_2_wave.rs](../../examples/rt_2_wave.rs),
-  [rt_2_csv.rs](../../examples/rt_2_csv.rs), and the server playback handoff.
+- **Start:** [playback_thread.rs](../../../src/server/playback_thread.rs),
+  [playback_mixer.rs](../../../src/server/playback_mixer.rs),
+  [PacketReader](../../../src/common/packet_stream.rs) timing/read/seek paths,
+  [rt_2_wave.rs](../../../examples/rt_2_wave.rs),
+  [rt_2_csv.rs](../../../examples/rt_2_csv.rs), and the server playback handoff.
 - **Answer:** What occurs on open, failed open, play, seek, stop, reopen,
   first/last packet, normal EOF, malformed input, and buffered tail audio?
   Which state is cleared versus retained? How are percentages/timestamps
@@ -361,14 +361,14 @@ backlog. Record completed/blocked states here in the integration pass.
 
 ## A12: Hardware controls and overlay contracts
 
-- **Scope/output:** Complete [hardware control](hardware-control.md); keep
+- **Scope/output:** Complete [hardware control](../../architecture/hardware-control.md); keep
   application launch and audio-backend behavior in their own specs.
-- **Start:** [hardware worker](../../src/hw_control/hw_control_thread.rs),
-  [status_light.rs](../../src/hw_control/status_light.rs),
-  [codec_control.rs](../../src/hw_control/codec_control.rs),
-  [adc_value.rs](../../src/hw_control/adc_value.rs),
-  [pot_value.rs](../../src/hw_control/pot_value.rs), client hardware gate,
-  engine hardware messages, and [overlay sources/guides](../RPi_Sigma_I2S_Codec_Files/).
+- **Start:** [hardware worker](../../../src/hw_control/hw_control_thread.rs),
+  [status_light.rs](../../../src/hw_control/status_light.rs),
+  [codec_control.rs](../../../src/hw_control/codec_control.rs),
+  [adc_value.rs](../../../src/hw_control/adc_value.rs),
+  [pot_value.rs](../../../src/hw_control/pot_value.rs), client hardware gate,
+  engine hardware messages, and [overlay sources/guides](../../RPi_Sigma_I2S_Codec_Files).
 - **Answer:** Which GPIO/I2C/register mappings, reset/page/clock/filter steps,
   normalized gain transforms, and ADC channel rules exist? How do scan mode
   and generated driver names interact? How do physical scans and remote
@@ -388,11 +388,11 @@ backlog. Record completed/blocked states here in the integration pass.
 
 ## A13: Validation and test routing
 
-- **Scope/output:** Complete [runtime and development](runtime-and-development.md)
+- **Scope/output:** Complete [runtime and development](../../architecture/runtime-and-development.md)
   Validation surfaces and corresponding test-routing rows.
 - **Start:** Source-embedded `#[cfg(test)]` modules and Rustdoc examples under
-  [src](../../src/); [Cargo.toml](../../Cargo.toml),
-  [Makefile](../../Makefile), and the diagnostic [examples](../../examples/).
+  [src](../../../src); [Cargo.toml](../../../Cargo.toml),
+  [Makefile](../../../Makefile), and the diagnostic [examples](../../../examples).
 - **Answer:** Which tests are pure, filesystem-sensitive, socket-binding,
   network-sending, service-dependent, hardware-writing, shared-state, or
   potentially indefinite? What directories/ports/env/services/native packages
@@ -414,7 +414,7 @@ backlog. Record completed/blocked states here in the integration pass.
 - **Prerequisites:** Results/reports from A01-A13. Inspect their evidence, not
   every source file again. Resolve reported cross-boundary questions with
   narrowly targeted source reads.
-- **Scope/output:** Reconcile [agent-start-here.md](../agent-start-here.md),
+- **Scope/output:** Reconcile [agent-start-here.md](../../agent-start-here.md),
   scope boundaries/related links, implementation-map coverage, and this backlog.
   Update review/completeness status honestly; retain explicit blocked items.
 - **Answer:** Does each contract have one primary spec and code owner? Do task
@@ -453,13 +453,13 @@ backlog. Record completed/blocked states here in the integration pass.
   OS/service/script model with OCI container delivery and any narrowly
   justified hybrid option. This task investigates tradeoffs; it does not
   authorize choosing or implementing a direction.
-- **Start:** [runtime and development](runtime-and-development.md) build,
-  launch, and deployment sections; [Cargo.toml](../../Cargo.toml),
-  [Makefile](../../Makefile), [Pi scripts/services](../pi-scripts/),
-  [client startup](../../src/sound/client.rs),
-  [ALSA backend](../../src/sound/alsa_thread.rs), hardware access under
-  [src/hw_control](../../src/hw_control/), and the build-baseline plan
-  [T01](../testing/client-build-baseline.md).
+- **Start:** [runtime and development](../../architecture/runtime-and-development.md) build,
+  launch, and deployment sections; [Cargo.toml](../../../Cargo.toml),
+  [Makefile](../../../Makefile), [Pi scripts/services](../../pi-scripts),
+  [client startup](../../../src/sound/client.rs),
+  [ALSA backend](../../../src/sound/alsa_thread.rs), hardware access under
+  [src/hw_control](../../../src/hw_control), and the build-baseline plan
+  [T01](../archive/testing/client-build-baseline.md).
 - **Answer:** Which host OS and CPU architectures must be supported? What
   actually needs compiling per target, and which Rust/native dependencies can
   live in a builder/runtime image? How do Linux containers obtain ALSA

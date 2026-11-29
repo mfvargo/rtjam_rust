@@ -46,13 +46,13 @@ production update/shutdown behavior or supply arbitrary remote command strings.
 
 ### CLI
 
-[The `rtjam_sound` example](../../examples/rtjam_sound.rs) initializes logging,
+[The `rtjam_sound` example](../../../../examples/rtjam_sound.rs) initializes logging,
 reads the build hash, then parses `Args`. It has a custom `--version`/`-v`
 boolean that prints the build hash and exits; Clap's built-in version flag is
 disabled. Clap supplies `--help`/`-h`. ALSA is opt-in via `--alsa`/`-a`;
 otherwise startup chooses JACK. Input/output options default to
 `hw:SigmaI2SCodec,1` and `hw:SigmaI2SCodec,0` and are passed to
-[client::run](../../src/sound/client.rs). The client has no CLI option to
+[client::run](../../../../src/sound/client.rs). The client has no CLI option to
 select a settings filename, API URL, or WebSocket URL.
 
 For this ALSA-only suite, process cases pass `--alsa` and explicit safe device
@@ -62,7 +62,7 @@ hardware. Do not start the JACK default path.
 
 ### Settings load and precedence
 
-[client::run](../../src/sound/client.rs) calls `init_config(None)`, which uses
+[client::run](../../../../src/sound/client.rs) calls `init_config(None)`, which uses
 `settings.json` in the process working directory and supplies hard-coded
 defaults:
 
@@ -73,7 +73,7 @@ defaults:
 | `no_loopback` | boolean | `false` |
 
 `mac_address` is obtained from the OS, not settings. There is no `settings.json`
-schema validation at the client boundary. In [Config::build](../../src/common/config.rs),
+schema validation at the client boundary. In [Config::build](../../../../src/common/config.rs),
 an invalid config filename fails, but the client always supplies a valid fixed
 filename. Read errors log a warning and continue with defaults. Invalid JSON
 also logs a warning and leaves file settings empty. For a parsed object,
@@ -89,7 +89,7 @@ setting or log line.
 ### Administrative routes
 
 The client handles these parsed command IDs in
-[handle_websocket_messages](../../src/sound/client.rs). T03 covers their
+[handle_websocket_messages](../../../../src/sound/client.rs). T03 covers their
 external effects, not the general parser/command-ID matrix assigned to T05.
 
 | Command | Current source behavior to characterize |
@@ -104,7 +104,7 @@ external effects, not the general parser/command-ID matrix assigned to T05.
 | `StopAudio` (10000) | Forwarded to the engine, which sets its running flag false. It stops the engine/audio work, not the client process or its independent control threads. |
 
 Confirm numeric values at
-[JamParam](../../src/sound/param_message.rs); do not duplicate this table as a
+[JamParam](../../../../src/sound/param_message.rs); do not duplicate this table as a
 complete protocol inventory. The first six client-side special cases above
 include commands whose behavior is unusual or potentially unsafe. All
 end-to-end administration cases run only in a disposable guest with
@@ -214,7 +214,9 @@ case uses T02 deadlines and readiness events.
 
 ## Implementation work breakdown
 
-Proposed paths are candidates for T11 reconciliation, not existing files.
+The proposed implementation paths are consolidated in the
+[T11 implementation plan](../../testing/client-suite-implementation.md); they are not
+created test files.
 
 | Work item | Proposed owner/path | Prerequisites | Acceptance |
 | --- | --- | --- | --- |
@@ -228,7 +230,7 @@ The smallest validation sequence is: parser-only CLI commands; then each
 settings case against the local peers; then each administrative command in a
 fresh process/overlay. Do not run generic `cargo test` as a substitute for
 these external behavior assertions. Existing focused tests in
-[Config](../../src/common/config.rs) and client `init_config` may be reused
+[Config](../../../../src/common/config.rs) and client `init_config` may be reused
 after inspecting their fixed temp paths and side effects; they are not the
 process oracle and must not run concurrently with cases that use the same
 files.
@@ -237,7 +239,7 @@ files.
 
 | Question | Current status / required resolution |
 | --- | --- |
-| How will T04 inject `ParamMessage` and expose response bytes? | T04 now specifies raw user-frame injection and peer journaling. T11 must reconcile the concrete controller API and connect the cases to the shared peer implementation; use the real client transport, not direct helper calls. |
+| How will T04 inject `ParamMessage` and expose response bytes? | T04 specifies raw user-frame injection and peer journaling; the integrated plan assigns the shared peer and runner contracts. Concrete controller code remains an implementation task. Use the real client transport, not direct helper calls. |
 | How will fallback hostnames be intercepted? | T02 guest-only resolver/route policy must prove local interception and zero egress. |
 | Can the minimal runner use an ALSA open-failure path for non-audio admin cases? | Source indicates audio startup runs in a worker and its error is logged there; verify process readiness on the reference. If not, require T07 virtual PCM preflight rather than skip cases. |
 | How to induce write/sync failure deterministically? | A case-owned read-only target can test open failure. A partial write/sync failure may need a narrowly scoped filesystem fault fixture; do not add a product seam until justified. |
@@ -250,13 +252,14 @@ No new production behavior or environmental assumption is introduced here.
 
 ## Related docs
 
-- [Suite architecture](client-regression.md): parity, local service isolation,
+- [Suite architecture](../../testing/client-regression.md): parity, local service isolation,
   and result gates.
-- [Coverage map](client-regression-coverage.md): C01/C12 area boundaries.
+- [Coverage map](../../testing/client-regression-coverage.md): C01/C12 area boundaries.
 - [Runner design](client-test-runner.md): process, file, network, and teardown
   ownership.
 - [Build baseline](client-build-baseline.md): artifact identity.
-- [Planning tasks](client-regression-planning.md): T03 handoff and T11
-  integration.
-- [Runtime/development](../architecture/runtime-and-development.md): CLI and
+- [Planning tasks](client-regression-planning.md): T03 handoff.
+- [Implementation plan](../../testing/client-suite-implementation.md): shared peer, runner,
+  and command-case implementation order.
+- [Runtime/development](../../../architecture/runtime-and-development.md): CLI and
   configuration ownership.

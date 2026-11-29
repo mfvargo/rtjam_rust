@@ -4,8 +4,9 @@
 
 Map executable entrypoints, build/configuration ownership, Pi service launch,
 and the existing validation surfaces. Audio behavior, network contracts, and
-hardware registers belong to their area specs. This is a code-inspected
-scaffold, not a verified installation recipe or green build report.
+hardware registers belong to their area specs. This document is the current source of truth for code-backed runtime and
+development ownership. It distinguishes inspected implementation from
+installation, build, and platform claims that have not been executed.
 
 ## Architecture and ownership
 
@@ -92,40 +93,40 @@ Choose the owning test module, not a broad suite by default.
 | Area | Test starting point | Constraints |
 | --- | --- | --- |
 | Settings/parser-only changes | `config_tests` in [config.rs](../../src/common/config.rs); `test_param_message` in [param_message.rs](../../src/sound/param_message.rs); `test_cmd_message` in [cmd_message.rs](../../src/server/cmd_message.rs) | Configuration tests use shared temporary-file state |
-| Mixing/buffering | `test_jitter_buffer`, `test_mixer`, `test_fader`, `test_channel_map` in the [sound modules](../../src/sound/) | These focused modules do not start audio devices |
-| UDP/engine | `test_jam_socket`, `test_jam_engine` in the [sound modules](../../src/sound/) | Bind local UDP ports; the socket sending test sends a network datagram |
-| Room membership/tempo | `test_playerlist`, `test_metronome` in the [server modules](../../src/server/) | Inspect exact tests before choosing selectors |
+| Mixing/buffering | `test_jitter_buffer`, `test_mixer`, `test_fader`, `test_channel_map` in the [sound modules](../../src/sound) | These focused modules do not start audio devices |
+| UDP/engine | `test_jam_socket`, `test_jam_engine` in the [sound modules](../../src/sound) | Bind local UDP ports; the socket sending test sends a network datagram |
+| Room membership/tempo | `test_playerlist`, `test_metronome` in the [server modules](../../src/server) | Inspect exact tests before choosing selectors |
 | Packet files/catalog | `stream_test` in [packet_stream.rs](../../src/common/packet_stream.rs); `recording_test` in [recording.rs](../../src/common/recording.rs) | Require named directories/files; catalog tests remove/recreate `test_catalog` |
-| REST/WebSocket/hardware | `test_api`, `test_room`, `test_lights` in the [common](../../src/common/) and [hardware](../../src/hw_control/) modules | Some contact services or access GPIO; not uniformly hermetic |
+| REST/WebSocket/hardware | `test_api`, `test_room`, `test_lights` in the [common](../../src/common) and [hardware](../../src/hw_control) modules | Some contact services or access GPIO; not uniformly hermetic |
 
 For a buffering change, the source-inspected selector is
 `cargo test --lib sound::jitter_buffer::test_jitter_buffer -- --test-threads=1`.
-This command has not been executed as part of the scaffold pass; Cargo can
-still need native dependencies. The existing `make test` serializes the full
+This command has not been executed; Cargo can still need native dependencies.
+The existing `make test` serializes the full
 suite but does not remove its filesystem, network, or hardware requirements.
 No tracked documentation linter or CI workflow was found during this pass.
 
 ## Deeper analysis
 
-[A01](next-analysis.md#a01-build-configuration-and-launch) completes the
-configuration/platform/launch matrix. [A15](next-analysis.md#a15-runtime-packaging-and-distribution-direction)
+[A01](../work-items/architecture/next-analysis.md#a01-build-configuration-and-launch) completes the
+configuration/platform/launch matrix. [A15](../work-items/architecture/next-analysis.md#a15-runtime-packaging-and-distribution-direction)
 compares future runtime packaging and distribution options; it is a discussion
 task, not an accepted container decision.
-[A13](next-analysis.md#a13-validation-and-test-routing) verifies test prerequisites
+[A13](../work-items/architecture/next-analysis.md#a13-validation-and-test-routing) verifies test prerequisites
 and safe selectors. Do not mistake source inspection for execution evidence.
 
 ## Related docs
 
-- [Client regression strategy](../testing/client-regression.md): proposed
+- [Client regression strategy](../work-items/testing/client-regression.md): proposed
   ALSA-only hermetic environment, external-behavior coverage, and detailed
   planning handoffs; distinct from the existing test inventory above.
-- [Client build baseline](../testing/client-build-baseline.md): T01 artifact
+- [Client build baseline](../work-items/archive/testing/client-build-baseline.md): T01 artifact
   provenance and offline build plan; build steps are not yet executed.
-- [Client CLI/config/admin cases](../testing/client-config-admin-cases.md):
+- [Client CLI/config/admin cases](../work-items/archive/testing/client-config-admin-cases.md):
   T03 behavior cases for the existing client entrypoint and administrative
   effects; plans only, not executed.
 - [Sound client](sound-client.md) and [broadcast server](broadcast-server.md):
   runtime orchestration and thread ownership.
 - [Hardware control](hardware-control.md): overlay generation and device naming.
-- [Existing Pi setup guide](../Pi%2064bit%20aarch64%20setup.md): historical
+- [Archived Pi setup guide](../work-items/archive/deployment/Pi%2064bit%20aarch64%20setup.md): historical
   installation guidance; package versions and support claims need verification.

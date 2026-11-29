@@ -90,10 +90,10 @@ history, not verified guidance for every Pi OS image.
 
 ## Deeper analysis
 
-[A12](next-analysis.md#a12-hardware-controls-and-overlay-contracts) completes
+[A12](../work-items/architecture/next-analysis.md#a12-hardware-controls-and-overlay-contracts) completes
 the pin/register/control/device-name matrices and reconciles guide variants.
-[A02](next-analysis.md#a02-client-lifecycle-and-audio-backends) owns audio-startup
-coordination; [A01](next-analysis.md#a01-build-configuration-and-launch) owns
+[A02](../work-items/architecture/next-analysis.md#a02-client-lifecycle-and-audio-backends) owns audio-startup
+coordination; [A01](../work-items/architecture/next-analysis.md#a01-build-configuration-and-launch) owns
 application deployment.
 
 ## Related docs

@@ -212,7 +212,8 @@ schema. All expected outcomes remain source-inferred until reference capture.
 
 ## Implementation work breakdown
 
-Paths are proposed for T11 reconciliation; they do not exist yet.
+The [T11 implementation plan](../../testing/client-suite-implementation.md) consolidates
+these proposed paths; they do not exist yet.
 
 | Work item | Proposed path | Dependencies | Acceptance |
 | --- | --- | --- | --- |
@@ -257,29 +258,31 @@ executed by this planning handoff.
 
 | Behavior | Primary source |
 | --- | --- |
-| Input processing, local monitor, room mute, network send, playback mix | [JamEngine](../../src/sound/jam_engine.rs) `send_my_audio`, `process_inputs`, `get_playback_data`, `build_level_event` |
-| Full mix, master gain, channel controls | [Mixer](../../src/sound/mixer.rs) `get_mix`, `set_master`, `set_channel_gain`, `set_channel_mute`, `set_channel_fade` |
-| Strip buffer consumption, gain, mute, pan application | [ChannelStrip](../../src/sound/channel_strip.rs) `mix_into`, `calc_values`, `set_gain`, `set_mute`, `set_fade` |
-| Pan law | [Fader](../../src/sound/fader.rs) `set`, `left`, `right` |
-| Adaptive buffer transitions | [JitterBuffer](../../src/sound/jitter_buffer.rs) `append`, `get`, `MIN_DEPTH`, `MAX_DEPTH` |
-| Click assets and beat playback | [ClickTrack](../../src/sound/click_track.rs) `mix_into`, `CLICK_SIZE`; [tic.raw](../../src/clicks/tic.raw), [toc.raw](../../src/clicks/toc.raw) |
-| External pedal/tuner/meter implementation and dependency revision | [Cargo manifest](../../Cargo.toml) `pedal-board`; [pedal samples](../pedals.md), [sample board JSON](../pedal_sample.json); source must be from the T01-pinned revision |
+| Input processing, local monitor, room mute, network send, playback mix | [JamEngine](../../../../src/sound/jam_engine.rs) `send_my_audio`, `process_inputs`, `get_playback_data`, `build_level_event` |
+| Full mix, master gain, channel controls | [Mixer](../../../../src/sound/mixer.rs) `get_mix`, `set_master`, `set_channel_gain`, `set_channel_mute`, `set_channel_fade` |
+| Strip buffer consumption, gain, mute, pan application | [ChannelStrip](../../../../src/sound/channel_strip.rs) `mix_into`, `calc_values`, `set_gain`, `set_mute`, `set_fade` |
+| Pan law | [Fader](../../../../src/sound/fader.rs) `set`, `left`, `right` |
+| Adaptive buffer transitions | [JitterBuffer](../../../../src/sound/jitter_buffer.rs) `append`, `get`, `MIN_DEPTH`, `MAX_DEPTH` |
+| Click assets and beat playback | [ClickTrack](../../../../src/sound/click_track.rs) `mix_into`, `CLICK_SIZE`; [tic.raw](../../../../src/clicks/tic.raw), [toc.raw](../../../../src/clicks/toc.raw) |
+| External pedal/tuner/meter implementation and dependency revision | [Cargo manifest](../../../../Cargo.toml) `pedal-board`; [pedal samples](../../../pedals.md), [sample board JSON](../../../pedal_sample.json); source must be from the T01-pinned revision |
 | ALSA and UDP observation boundaries | [T07 ALSA cases](client-alsa-cases.md), [T06 UDP cases](client-udp-cases.md) |
 
 ## Related docs
 
-- [Suite architecture](client-regression.md): parity principles and evidence
+- [Suite architecture](../../testing/client-regression.md): parity principles and evidence
   normalization.
-- [Coverage map](client-regression-coverage.md): C08/C09/C10 responsibilities.
-- [Planning tasks](client-regression-planning.md): T08 scope, T11 integration,
-  and separate hardware benchmark task.
-- [Mixing and buffering](../architecture/mixing-and-buffering.md): reusable
+- [Coverage map](../../testing/client-regression-coverage.md): C08/C09/C10 responsibilities.
+- [Planning tasks](client-regression-planning.md): T08 scope and separate
+  hardware benchmark task.
+- [Implementation plan](../../testing/client-suite-implementation.md): integrated fixture,
+  oracle, and release-gate sequence.
+- [Mixing and buffering](../../../architecture/mixing-and-buffering.md): reusable
   mixer, fader, jitter, and click behavior.
-- [Sound client](../architecture/sound-client.md#engine-frame-path): engine
+- [Sound client](../../../architecture/sound-client.md#engine-frame-path): engine
   processing and monitoring order.
 - [Command/status cases](client-command-status-cases.md): source-derived
   telemetry fields and status ownership.
 - [ALSA cases](client-alsa-cases.md) and [UDP cases](client-udp-cases.md):
   independent signal ingress/egress fixtures.
-- [Pedal docs](../pedals.md): sample-board background only, not DSP
+- [Pedal docs](../../../pedals.md): sample-board background only, not DSP
   implementation authority.

@@ -5,8 +5,9 @@
 Design a hermetic, external-behavior regression suite for the existing Rust
 sound client. Current code is authoritative: a candidate build must preserve
 the reference build's behavior under the same inputs and declared environment.
-This document proposes the environment and coverage strategy; it does not
-implement tests or certify parity.
+This document is the current source of truth for the regression environment,
+parity rules, and suite-wide coverage strategy. It does not report implemented
+tests or certify parity.
 
 Start with ALSA only. Simulate Pi-specific dependencies. No test may require
 production cloud services, another repository, physical audio/Pi hardware,
@@ -20,22 +21,29 @@ distribution is tracked separately in [A15](../architecture/next-analysis.md#a15
 
 | Need | Read next |
 | --- | --- |
-| Reference executable, build inputs, and offline reproducibility | [Build baseline](client-build-baseline.md) |
-| VM isolation, per-case resources, runner lifecycle, and observation journal | [Runner design](client-test-runner.md) |
-| CLI, settings, and safe administrative behavior cases | [CLI/config/admin plan](client-config-admin-cases.md) |
-| Local registration, service ping, WebSocket envelopes, and reconnect/fault cases | [Cloud/WebSocket cases](client-cloud-websocket-cases.md) |
-| Sound command IDs, decoding/routes, and unit status schemas | [Command/status cases](client-command-status-cases.md) |
+| Reference executable, build inputs, and offline reproducibility | [Build baseline](../archive/testing/client-build-baseline.md) |
+| VM isolation, per-case resources, runner lifecycle, and observation journal | [Runner design](../archive/testing/client-test-runner.md) |
+| CLI, settings, and safe administrative behavior cases | [CLI/config/admin plan](../archive/testing/client-config-admin-cases.md) |
+| Local registration, service ping, WebSocket envelopes, and reconnect/fault cases | [Cloud/WebSocket cases](../archive/testing/client-cloud-websocket-cases.md) |
+| Sound command IDs, decoding/routes, and unit status schemas | [Command/status cases](../archive/testing/client-command-status-cases.md) |
 | Broad feature/failure coverage and source owners | [Coverage map](client-regression-coverage.md) |
-| Handing off detailed design to narrower agents | [Planning tasks](client-regression-planning.md) |
-| What the client currently does | [Sound client](../architecture/sound-client.md) |
-| Build/CLI/configuration ownership | [Runtime and development](../architecture/runtime-and-development.md) |
-| Cloud/chat/command owners | [Control plane](../architecture/control-plane.md) |
-| Packet and signal-path owners | [Audio transport](../architecture/audio-transport.md), [mixing and buffering](../architecture/mixing-and-buffering.md) |
-| Direct Pi controls outside ALSA | [Hardware control](../architecture/hardware-control.md) |
+| Handing off detailed design to narrower agents | [Planning tasks](../archive/testing/client-regression-planning.md) |
+| Integrated implementation sequence and acceptance gate | [Implementation plan](client-suite-implementation.md) |
+| UDP packet and room behavior cases | [UDP cases](../archive/testing/client-udp-cases.md) |
+| Virtual ALSA and PCM fault cases | [ALSA cases](../archive/testing/client-alsa-cases.md) |
+| Signal, mixing, pedal, tuner, and click cases | [Signal cases](../archive/testing/client-signal-cases.md) |
+| Simulated Pi and OS boundary cases | [Pi/OS cases](../archive/testing/client-pi-os-cases.md) |
+| Lifecycle, fault, timer, and long-duration cases | [Lifecycle cases](../archive/testing/client-lifecycle-cases.md) |
+| What the client currently does | [Sound client](../../architecture/sound-client.md) |
+| Build/CLI/configuration ownership | [Runtime and development](../../architecture/runtime-and-development.md) |
+| Cloud/chat/command owners | [Control plane](../../architecture/control-plane.md) |
+| Packet and signal-path owners | [Audio transport](../../architecture/audio-transport.md), [mixing and buffering](../../architecture/mixing-and-buffering.md) |
+| Direct Pi controls outside ALSA | [Hardware control](../../architecture/hardware-control.md) |
 
 The [architecture analysis backlog](../architecture/next-analysis.md) can supply
-evidence but is not a prerequisite for this client-only plan. Its broad
-repository investigations remain separate from the planning tasks below.
+evidence but is not a prerequisite for this client-only plan. The integrated
+implementation sequence and open prerequisites are tracked in the
+[implementation plan](client-suite-implementation.md).
 
 ## Parity and evidence
 
@@ -92,7 +100,7 @@ the suite its own kernel, virtual audio devices, network, filesystem, and clock.
 A container can host services or fast cases inside it; a generic container on a
 shared host is not a self-contained replacement for kernel ALSA support. The
 VM ownership, isolation preflight, runner states, and journal contract are
-detailed in the [T02 runner design](client-test-runner.md).
+detailed in the [T02 runner design](../archive/testing/client-test-runner.md).
 
 ```text
 Dedicated test VM: no outside route, no host audio/GPIO/user-directory mounts
@@ -125,8 +133,8 @@ isolate ALSA devices.
 | Fault controls | Local service drop/refusal/delay scripts, PCM fault capability or approved I/O seam, fake Pi I/O, process supervision, and long-duration/clock strategy |
 | Results | Per-case raw traces, signal captures, exit/file outcomes, artifact/environment manifests, and machine-readable pass/fail/blocked reports |
 
-The [manifest](../../Cargo.toml) uses wildcard and branch dependencies;
-[.gitignore](../../.gitignore) excludes `Cargo.lock`. Freeze the resolved graph
+The [manifest](../../../Cargo.toml) uses wildcard and branch dependencies;
+[.gitignore](../../../.gitignore) excludes `Cargo.lock`. Freeze the resolved graph
 before accepting reference results. Source commit alone is insufficient to
 recreate the client. Provisioning may acquire approved public build inputs;
 the assembled image must build/run offline. Do not install packages or load
@@ -134,7 +142,7 @@ kernel modules on a shared host as a side effect of running this suite.
 
 Plan offline release builds of the product example, not all diagnostic examples.
 Exact reproducible commands and native prerequisites belong to
-[T01](client-regression-planning.md#t01-reference-artifacts-and-build-reproducibility).
+[T01](../archive/testing/client-regression-planning.md#t01-reference-artifacts-and-build-reproducibility).
 No build success is claimed by this documentation.
 
 ### ALSA feasibility and fault injection
@@ -152,7 +160,7 @@ Loopback alone may not reproduce partial reads, mmap failures, suspend, or every
 XRUN/recovery path. Prefer a narrowly scoped ALSA plugin/I/O fault boundary
 where feasible; approve an application seam only when necessary. The exact
 choice and feasibility checks are delegated to
-[T07](client-regression-planning.md#t07-alsa-devices-conversion-and-fault-injection).
+[T07](../archive/testing/client-regression-planning.md#t07-alsa-devices-conversion-and-fault-injection).
 Kernel/OS abstraction removes the need for physical Pi audio, not the need to
 verify real ALSA calls.
 
@@ -175,7 +183,7 @@ Rust-client-authoritative characterization, not certification of an external
 service. Keep an explicit future reconciliation TODO, and do not block the
 hermetic suite or fetch another repository automatically. The local peer's
 route, frame, fixture, and case contract is detailed in
-[T04](client-cloud-websocket-cases.md); external reconciliation remains open.
+[T04](../archive/testing/client-cloud-websocket-cases.md); external reconciliation remains open.
 
 ### Pi and other mock boundaries
 
@@ -187,12 +195,12 @@ ALSA does not handle the direct `rppal` GPIO/I2C paths. Non-Pi process tests
 exercise the no-hardware branch; separate component cases capture hardware
 messages and simulate GPIO/codec/ADC outcomes. A true hardware-available path
 may need small injection seams; their design and production-default parity
-proof belong to [T09](client-regression-planning.md#t09-pi-and-os-dependency-boundaries).
+proof belong to [T09](../archive/testing/client-regression-planning.md#t09-pi-and-os-dependency-boundaries).
 Passing the no-hardware branch alone is not coverage of simulated hardware.
 
 Control MAC discovery and file/command dependencies inside the VM. Test
 administrative commands with harmless fixtures and dedicated child processes,
-not host shutdown/update actions. The [T03 cases](client-config-admin-cases.md)
+not host shutdown/update actions. The [T03 cases](../archive/testing/client-config-admin-cases.md)
 define the allowlisted fixture PATH, expected process/file observations, and
 which engine commands remain blocked pending virtual ALSA. Record mock-visible
 effects separately from what an unmodified executable demonstrably exercises.

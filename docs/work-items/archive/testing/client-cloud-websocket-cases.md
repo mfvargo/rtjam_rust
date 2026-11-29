@@ -27,8 +27,9 @@ characterization does not certify external interoperability.
 - **T03/T05:** consume incoming command envelopes and assert admin or command
   outcomes. C04 transport tests may use a T03/T05 benign command as their
   end-to-end relay probe, but command semantics remain owned there.
-- **T10/T11:** use this peer contract for lifecycle fault schedules and
-  reconcile implementation interfaces. Do not create a second peer framework.
+- **T10/T11:** T10 uses this peer contract for lifecycle fault schedules; the
+  integrated [implementation plan](../../testing/client-suite-implementation.md) keeps one
+  shared peer/runner interface. Do not create a second peer framework.
 
 There is no requirement to connect to production, Internet DNS, or the
 unavailable external WebSocket codebase. Configure explicit local URLs for
@@ -39,7 +40,7 @@ egress remains blocked.
 
 ### HTTP registration and keepalive
 
-[JamNationApi::jam_unit_register](../../src/common/jam_nation_api.rs) issues
+[JamNationApi::jam_unit_register](../../../../src/common/jam_nation_api.rs) issues
 `POST <api_url>jamUnit` with JSON containing these fields:
 
 | Field | Current source value |
@@ -52,7 +53,7 @@ egress remains blocked.
 
 It stores `jamUnit.token` only if that nested value is a string. Missing,
 wrong-shaped, empty, or non-string token data leaves the token empty. The
-client's initial [init_api_connection](../../src/sound/client.rs) ignores
+client's initial [init_api_connection](../../../../src/sound/client.rs) ignores
 registration errors and retries without a token after a two-second sleep.
 
 The HTTP helpers build `POST`/`PUT` URLs by appending path text to the
@@ -63,7 +64,7 @@ body may still be treated as registered, while malformed JSON/transport errors
 are ignored by the initial retry loop. Characterize these source behaviors;
 do not make an HTTP status code alone the success oracle.
 
-After startup, [jam_unit_ping_thread](../../src/sound/client.rs) issues an
+After startup, [jam_unit_ping_thread](../../../../src/sound/client.rs) issues an
 immediate `PUT <api_url>jamUnit/ping` with `token`, `lanIp`, `macAddress`, and
 `gitHash`. A response whose `jamUnit` field is null/missing causes token loss;
 an error also clears the token. Successful pings are spaced by ten seconds.
@@ -82,7 +83,7 @@ process termination are owned by T02.
 
 ### WebSocket handshake, room actions, and messages
 
-[Room::new](../../src/common/room.rs) connects to the configured URL and
+[Room::new](../../../../src/common/room.rs) connects to the configured URL and
 upgrades to WebSocket. The client does not use HTTP cookies or a bearer header
 in this code path; the token becomes the room name after connection.
 `Room::join_room` sends:
@@ -101,8 +102,8 @@ capture actual frames from the frozen reference and compare JSON structurally
 Outgoing chat/status is a text `say` envelope with `messageId`, `room`, and
 `message`. `message` is itself a string containing serialized JSON. API
 messages use `event: "action"` and `params`. The internal
-[WebsockMessage](../../src/common/websock_message.rs) enum is not the protocol
-envelope; construct assertions from [Room::send_message](../../src/common/room.rs).
+[WebsockMessage](../../../../src/common/websock_message.rs) enum is not the protocol
+envelope; construct assertions from [Room::send_message](../../../../src/common/room.rs).
 
 Incoming behavior:
 
@@ -125,8 +126,8 @@ Incoming behavior:
 
 These are current-code observations, not claims about the external server's
 intended behavior. Source pointers are
-[Room](../../src/common/room.rs) and
-[websocket_thread](../../src/common/websocket.rs).
+[Room](../../../../src/common/room.rs) and
+[websocket_thread](../../../../src/common/websocket.rs).
 
 ## Peer fixture design
 
@@ -150,8 +151,8 @@ The fixture has two interfaces:
    journal. This channel is not visible to the client and is never exposed
    outside the guest.
 
-The exact serialization/transport of the control channel is an implementation
-choice for T11. It must support ordered, event-anchored steps such as:
+The concrete serialization/transport of the control channel remains an
+implementation choice. It must support ordered, event-anchored steps such as:
 
 - `expect_http(method, path, body_predicate)`;
 - `respond_http(status, raw_body)` and `hold_http_until_release`;
@@ -250,7 +251,8 @@ apply: mismatch -> `behavior_mismatch`, fixture/journal failure ->
 
 ## Implementation work breakdown
 
-Proposed paths are candidates for T11 integration; none exist yet.
+The [T11 implementation plan](../../testing/client-suite-implementation.md) consolidates
+these proposed paths; none are implemented yet.
 
 | Work item | Proposed path | Prerequisites | Acceptance |
 | --- | --- | --- | --- |
@@ -286,8 +288,8 @@ When the other WebSocket codebase is available:
 ## Open implementation decisions
 
 - Select the peer server/control-channel implementation and pin its test-only
-  dependencies in the harness, not the product dependency graph. T11 reconciles
-  this with the runner's event journal and T02 process API.
+  dependencies in the harness, not the product dependency graph. The
+  implementation must use T02's event journal and process API.
 - Decide whether HTTPS/WSS belongs in the supported client matrix. The current
   code has distinct HTTP and WebSocket transport setup; no secure transport
   capability has been executed or established here.
@@ -301,15 +303,17 @@ When the other WebSocket codebase is available:
 
 ## Related docs
 
-- [Suite architecture](client-regression.md): no-external-service boundary and
+- [Suite architecture](../../testing/client-regression.md): no-external-service boundary and
   local peer strategy.
-- [Coverage map](client-regression-coverage.md): C03/C04 feature inventory.
+- [Coverage map](../../testing/client-regression-coverage.md): C03/C04 feature inventory.
 - [Runner design](client-test-runner.md): peer process ownership, readiness,
   isolation, deadlines, and journal.
 - [T03 CLI/config/admin cases](client-config-admin-cases.md): benign external
   command paths that may serve as WebSocket relay probes.
 - [T05 command/status cases](client-command-status-cases.md): independently
   authored incoming command fixtures and outgoing status oracles.
-- [Control-plane spec](../architecture/control-plane.md): transport owner map.
-- [Planning tasks](client-regression-planning.md): T04 handoff and T10/T11
-  integration.
+- [Control-plane spec](../../../architecture/control-plane.md): transport owner map.
+- [Planning tasks](client-regression-planning.md): T04 handoff and T10
+  dependencies.
+- [Implementation plan](../../testing/client-suite-implementation.md): shared contracts and
+  implementation order.

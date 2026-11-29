@@ -94,9 +94,9 @@ not a worker-level recovery mechanism.
 
 ## Deeper analysis
 
-[A09](next-analysis.md#a09-room-membership-modes-and-tempo) completes membership,
+[A09](../work-items/architecture/next-analysis.md#a09-room-membership-modes-and-tempo) completes membership,
 mode transitions, delivery gating, and beat behavior.
-[A06](next-analysis.md#a06-audio-timing-and-resource-boundaries) evaluates shared
+[A06](../work-items/architecture/next-analysis.md#a06-audio-timing-and-resource-boundaries) evaluates shared
 timing/queue boundaries. Recording lifecycle is assigned separately.
 
 ## Related docs

@@ -31,7 +31,7 @@ To install the broadcast component you run
 make install-broadcast
 ```
 
-The [`Makefile`](/Makefile) is super simple. It installs the service files
+The [`Makefile`](../../../../Makefile) is super simple. It installs the service files
 for systemctl and retrieves the release built executables from rtjam-nation.com
 
 Note that almost all of this stuff is to set it up so the software runs as a service.

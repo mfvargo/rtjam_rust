@@ -175,8 +175,9 @@ reference. Priorities order a lean campaign, not a combination matrix.
 The 15-minute keepalive row above is intentionally not accepted as a timer
 reset test. A real keepalive-reset-to-expiry confirmation requires a separate
 run budget of at least 185 minutes (keepalive at approximately 89 minutes,
-then strict 90-minute expiry plus polling/teardown margin). T11 may schedule it
-only if product owners require that costly real-time confirmation; otherwise
+then strict 90-minute expiry plus polling/teardown margin). The integrated
+[implementation plan](../../testing/client-suite-implementation.md) keeps it optional unless
+product owners require that costly real-time confirmation; otherwise
 the 95-minute no-keepalive reference test plus timer-level reset test are the
 initial coverage gate. Do not shorten or mislabel the 90-minute rule.
 
@@ -196,8 +197,9 @@ excluding build/reference provisioning:
 Run each case once for diagnosis and at least five fresh unchanged-reference
 self-replays for any case selected as a release-gate candidate before deriving
 candidate tolerances. Preserve all first failures; repeated runs are planned
-calibration, not retry-until-green. T11 owns suite-wide acceptance of how many
-reference replays apply to each initial vertical slice.
+calibration, not retry-until-green. The
+[implementation plan](../../testing/client-suite-implementation.md) requires five fresh
+reference self-replays for release-gate candidates before candidate comparison.
 
 ### Longer confirmation and execution budgets
 
@@ -288,7 +290,8 @@ result.
 
 ## Implementation work breakdown
 
-Proposed paths are candidates for T11 reconciliation; none exist yet.
+The [T11 implementation plan](../../testing/client-suite-implementation.md) consolidates
+these proposed paths; none exist yet.
 
 | Work item | Proposed path | Dependencies | Acceptance |
 | --- | --- | --- | --- |
@@ -297,7 +300,7 @@ Proposed paths are candidates for T11 reconciliation; none exist yet.
 | T10-I3: timer and profile edge cases | `tools/client-regression/cases/lifecycle/timers/` | T01 debug/release manifests; T05 interval cases; T06 sequence cases | Strict boundary/reset/fallback and overflow/backward-time behavior is recorded with synthetic time where safe; any engine clock seam is separately approved and does not scale ALSA/network pacing. |
 | T10-I4: real elapsed idle confirmation | `tools/client-regression/cases/lifecycle/idle_disconnect/` | T01 reference; T02 long-run supervisor; T04/T06/T07 stable peers/PCM | A single uninterrupted reference run confirms the 90-minute disconnect boundary with 95-minute budget and continuous health evidence; any outage invalidates rather than passes it. |
 | T10-I5: soak and repeatability report | `tools/client-regression/cases/lifecycle/soak/` | T02; T04/T06/T07; T08 comparator | 15-minute soak, 20-minute budget, and three unchanged-reference repetitions preserve event counts, audio observations, process/resource state, and run variance without inventing performance thresholds. |
-| T10-I6: suite integration evidence | T11-owned implementation plan/report | T01-T09, A15 brief, T10 reports | C13/C14 cases are routed, long-run costs and optional 185-minute confirmation are explicit, required blocked cases remain visible, and the final parity gate distinguishes planning from execution. |
+| T10-I6: suite integration evidence | [T11 implementation plan](../../testing/client-suite-implementation.md) | T01-T09, A15 distribution status, T10 cases | C13/C14 cases are routed, long-run costs and optional 185-minute confirmation are explicit, required blocked cases remain visible, and the final parity gate distinguishes planning from execution. |
 
 ## Validation and unresolved limits
 
@@ -329,22 +332,23 @@ has been changed or executed by this planning handoff.
 
 | Behavior | Primary source |
 | --- | --- |
-| Registration/startup order, thread spawning, main poll loop, API ping | [client.rs](../../src/sound/client.rs) `run`, `init_api_connection`, `run_main_loop`, `jam_unit_ping_thread`, `handle_room_ping` |
-| WS reconnect/read polling | [websocket.rs](../../src/common/websocket.rs) `websocket_thread`; [room.rs](../../src/common/room.rs) `make_stream`, `join_room`, `get_message` |
-| Engine frame ordering and audio-worker lifecycle | [JamEngine](../../src/sound/jam_engine.rs) `process_inputs`, `send_status`, `check_disconnect`, `connect`, `disconnect`, `process_param_command` |
-| Timer strict boundary and arithmetic | [MicroTimer](../../src/common/stream_time_stat.rs) `new`, `expired`, `reset`, `advance`, `since` |
-| Wall-clock source | [common.rs](../../src/common.rs) `get_micro_time` |
-| Remote player expiry and sequence counter | [Player](../../src/common/player.rs) `update`, `is_old`, `EXPIRATION_IN_MICROSECONDS`; detailed packet oracle belongs to [T06](client-udp-cases.md) |
-| ALSA worker errors and callback pacing | [alsa_thread.rs](../../src/sound/alsa_thread.rs) `run`, `write_samples_io`; detailed PCM faults belong to [T07](client-alsa-cases.md) |
+| Registration/startup order, thread spawning, main poll loop, API ping | [client.rs](../../../../src/sound/client.rs) `run`, `init_api_connection`, `run_main_loop`, `jam_unit_ping_thread`, `handle_room_ping` |
+| WS reconnect/read polling | [websocket.rs](../../../../src/common/websocket.rs) `websocket_thread`; [room.rs](../../../../src/common/room.rs) `make_stream`, `join_room`, `get_message` |
+| Engine frame ordering and audio-worker lifecycle | [JamEngine](../../../../src/sound/jam_engine.rs) `process_inputs`, `send_status`, `check_disconnect`, `connect`, `disconnect`, `process_param_command` |
+| Timer strict boundary and arithmetic | [MicroTimer](../../../../src/common/stream_time_stat.rs) `new`, `expired`, `reset`, `advance`, `since` |
+| Wall-clock source | [common.rs](../../../../src/common.rs) `get_micro_time` |
+| Remote player expiry and sequence counter | [Player](../../../../src/common/player.rs) `update`, `is_old`, `EXPIRATION_IN_MICROSECONDS`; detailed packet oracle belongs to [T06](client-udp-cases.md) |
+| ALSA worker errors and callback pacing | [alsa_thread.rs](../../../../src/sound/alsa_thread.rs) `run`, `write_samples_io`; detailed PCM faults belong to [T07](client-alsa-cases.md) |
 | Local cloud and command fault events | [T04 cases](client-cloud-websocket-cases.md), [T05 cases](client-command-status-cases.md) |
 
 ## Related docs
 
-- [Suite architecture](client-regression.md): tiers, isolation, parity, and
+- [Suite architecture](../../testing/client-regression.md): tiers, isolation, parity, and
   completion gate.
-- [Coverage map](client-regression-coverage.md): C13/C14 ownership.
-- [Planning tasks](client-regression-planning.md): T10 scope and T11
-  integration.
+- [Coverage map](../../testing/client-regression-coverage.md): C13/C14 ownership.
+- [Planning tasks](client-regression-planning.md): T10 scope.
+- [Implementation plan](../../testing/client-suite-implementation.md): integrated lifecycle
+  schedule and release gate.
 - [Runner design](client-test-runner.md): lifecycle, independent watchdogs,
   and result classification.
 - [Cloud/WebSocket cases](client-cloud-websocket-cases.md): REST and room

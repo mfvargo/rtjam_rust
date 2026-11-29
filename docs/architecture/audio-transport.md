@@ -101,9 +101,9 @@ notification is not an implemented resampling contract.
 
 ## Deeper analysis
 
-[A05](next-analysis.md#a05-packet-and-udp-compatibility) completes wire/length/
+[A05](../work-items/architecture/next-analysis.md#a05-packet-and-udp-compatibility) completes wire/length/
 identity compatibility.
-[A06](next-analysis.md#a06-audio-timing-and-resource-boundaries) maps timing,
+[A06](../work-items/architecture/next-analysis.md#a06-audio-timing-and-resource-boundaries) maps timing,
 queue pressure, and scheduling assumptions.
 
 ## Related docs

@@ -2,13 +2,13 @@
 
 ## Purpose and handoff
 
-Expand the [architecture](client-regression.md) and
-[coverage map](client-regression-coverage.md) into implementation-ready,
-independently executable work items. These tasks produce plans and case specifications, not test code, environment
-provisioning, or product refactors. T01-T05's planning documents are complete;
-T06-T11 remain pending. A planning task is done when its handoff doc exists
-and passes its validation criteria, not when the suite described there has
-been executed.
+Expand the [architecture](../../testing/client-regression.md) and
+[coverage map](../../testing/client-regression-coverage.md) into implementation-ready,
+independently executable work items. These tasks produce plans and case
+specifications, not test code, environment provisioning, or product refactors.
+All T01-T11 planning handoffs are complete. This status means their documents
+and routing are integrated; it does not mean the suite described there has
+been implemented or executed.
 
 Current code is authoritative. Plan ALSA-only, wholly contained tests with
 local peers and simulated Pi dependencies. No external WebSocket repository,
@@ -20,11 +20,14 @@ backlog or discover the repository from scratch.
 
 ## Shared output and done criteria
 
-Each task creates its named new sub-doc under this directory. Use this pattern:
+Each independent task created its named sub-doc under this directory. The
+handoffs use this pattern:
 purpose/scope, external boundary design, source-backed behavior, case/fixture
 index, dependencies and required seams, implementation work items, validation,
-and unresolved questions. Planned filenames below are not links until created.
-Do not edit another task's output or the parent indexes; T11 integrates them.
+and unresolved questions. All listed handoff documents now exist. The handoffs
+remain owners of their case details; T11 integrates their routing and
+implementation order in the
+[implementation plan](../../testing/client-suite-implementation.md).
 
 For each proposed case include:
 
@@ -72,35 +75,33 @@ Common acceptance rules:
 | T03 | CLI/settings/admin cases | [client-config-admin-cases.md](client-config-admin-cases.md) | None | Complete |
 | T04 | Local HTTP/WebSocket peers | [client-cloud-websocket-cases.md](client-cloud-websocket-cases.md) | None | Complete |
 | T05 | Command/status inventory | [client-command-status-cases.md](client-command-status-cases.md) | None | Complete |
-| T06 | Local UDP/room/client cases | `client-udp-cases.md` | None | Pending |
-| T07 | Virtual ALSA/PCM faults | `client-alsa-cases.md` | None | Pending |
-| T08 | Signals/mix/pedals/tuners/click | `client-signal-cases.md` | None | Pending |
-| T09 | Pi/OS fake boundaries | `client-pi-os-cases.md` | None | Pending |
-| T10 | Cross-boundary failures/time | `client-lifecycle-cases.md` | T02, T04, T06, T07 | Pending |
-| T11 | Integrating implementation plan | `client-suite-implementation.md` | T01-T10, A15 brief | Pending |
+| T06 | Local UDP/room/client cases | [client-udp-cases.md](client-udp-cases.md) | None | Complete |
+| T07 | Virtual ALSA/PCM faults | [client-alsa-cases.md](client-alsa-cases.md) | None | Complete |
+| T08 | Signals/mix/pedals/tuners/click | [client-signal-cases.md](client-signal-cases.md) | None | Complete |
+| T09 | Pi/OS fake boundaries | [client-pi-os-cases.md](client-pi-os-cases.md) | None | Complete |
+| T10 | Cross-boundary failures/time | [client-lifecycle-cases.md](client-lifecycle-cases.md) | T02, T04, T06, T07 | Complete |
+| T11 | Integration and implementation plan | [client-suite-implementation.md](../../testing/client-suite-implementation.md) | T01-T10 handoffs | Complete |
 
-T01-T09 can design independently against the parent boundary contract; any
-assumed cross-task interface must be listed for T11 reconciliation. T10 consumes
-the actual supervisor/peer/PCM designs rather than inventing a competing fault
-runner. T11 requires all initial reports, including explicitly blocked pieces.
-The [runtime distribution discussion](../architecture/next-analysis.md#a15-runtime-packaging-and-distribution-direction)
-does not block case design or initial harness planning, but its brief should
-inform T11's artifact/runner recommendation. If the product owner has not chosen
-a direction, T11 must record that decision as open rather than assume native or
-container delivery. External WebSocket reconciliation is a separate deferred
-TODO, not a required prerequisite. These are planning dependencies, not an
-ordering requirement for every future test.
+T01-T09 were designed independently against the parent boundary contract, with
+assumed cross-task interfaces reconciled by T11. T10 consumes the supervisor,
+peer, and PCM contracts rather than defining a competing runner. T11 records all
+handoffs, including blocked and unverified items. The
+[runtime distribution discussion](../../architecture/next-analysis.md#a15-runtime-packaging-and-distribution-direction)
+remains open; it does not block the executable-first plan, and no container
+delivery choice is implied. External WebSocket reconciliation remains a
+deferred TODO, not a prerequisite for the hermetic suite. These are planning
+dependencies, not an ordering requirement for every future test.
 
 ## T01: Reference artifacts and build reproducibility
 
 - **Scope:** C02 build/identity provenance and reproducibility, not client
   behavior cases. Create `client-build-baseline.md`.
-- **Read:** Architecture [parity](client-regression.md#parity-and-evidence) and
-  [build inputs](client-regression.md#required-provisioning-and-build-inputs);
-  [runtime spec](../architecture/runtime-and-development.md) Build and launch;
-  [Cargo.toml](../../Cargo.toml), [.gitignore](../../.gitignore),
-  [toolchain](../../rust-toolchain.toml), [build.rs](../../build.rs),
-  [version utility](../../src/utils.rs), [product CLI](../../examples/rtjam_sound.rs).
+- **Read:** Architecture [parity](../../testing/client-regression.md#parity-and-evidence) and
+  [build inputs](../../testing/client-regression.md#required-provisioning-and-build-inputs);
+  [runtime spec](../../../architecture/runtime-and-development.md) Build and launch;
+  [Cargo.toml](../../../../Cargo.toml), [.gitignore](../../../../.gitignore),
+  [toolchain](../../../../rust-toolchain.toml), [build.rs](../../../../build.rs),
+  [version utility](../../../../src/utils.rs), [product CLI](../../../../examples/rtjam_sound.rs).
 - **Design:** Reference selection with source/worktree provenance, immutable
   baseline binaries, exact dependency/native-library/toolchain snapshots, and
   offline candidate builds. Distinguish the same-dependency refactor matrix
@@ -122,12 +123,12 @@ ordering requirement for every future test.
 
 - **Scope:** C02 startup readiness and C15 isolation/lifecycle infrastructure.
   Create `client-test-runner.md`.
-- **Read:** Architecture [environment](client-regression.md#recommended-dedicated-environment)
-  and [harness gates](client-regression.md#harness-gates-and-completion);
-  [client.rs](../../src/sound/client.rs) `run`, `run_main_loop`;
-  [engine constructor](../../src/sound/jam_engine.rs) `new`;
-  [socket construction](../../src/common/sock_with_tos.rs);
-  [existing test constraints](../architecture/runtime-and-development.md#validation-surfaces).
+- **Read:** Architecture [environment](../../testing/client-regression.md#recommended-dedicated-environment)
+  and [harness gates](../../testing/client-regression.md#harness-gates-and-completion);
+  [client.rs](../../../../src/sound/client.rs) `run`, `run_main_loop`;
+  [engine constructor](../../../../src/sound/jam_engine.rs) `new`;
+  [socket construction](../../../../src/common/sock_with_tos.rs);
+  [existing test constraints](../../../architecture/runtime-and-development.md#validation-surfaces).
 - **Design:** VM image and per-case filesystem/network/process/device ownership;
   local DNS fallback containment, fixed UDP `9991`, sequential reference/
   candidate runs, optional namespace/PCM parallelism, child supervision,
@@ -148,12 +149,12 @@ ordering requirement for every future test.
 
 - **Scope:** C01, C12, and configuration-driven C02. Create
   `client-config-admin-cases.md`.
-- **Read:** [coverage sections](client-regression-coverage.md#c01-cli-configuration-and-defaults),
-  [runtime config/launch](../architecture/runtime-and-development.md);
-  [CLI](../../examples/rtjam_sound.rs), [Config](../../src/common/config.rs),
-  [client.rs](../../src/sound/client.rs) `init_config`,
+- **Read:** [coverage sections](../../testing/client-regression-coverage.md#c01-cli-configuration-and-defaults),
+  [runtime config/launch](../../../architecture/runtime-and-development.md);
+  [CLI](../../../../examples/rtjam_sound.rs), [Config](../../../../src/common/config.rs),
+  [client.rs](../../../../src/sound/client.rs) `init_config`,
   `handle_websocket_messages`, `write_string_to_file`, `make_audio_config`,
-  `run_a_command`; [engine stop](../../src/sound/jam_engine.rs).
+  `run_a_command`; [engine stop](../../../../src/sound/jam_engine.rs).
 - **Design:** File/argument matrices, actual default and override behavior,
   device-file changes, harmless command execution, stdout/error/exit outcomes,
   and readiness observations that distinguish worker stop from process exit.
@@ -174,13 +175,13 @@ ordering requirement for every future test.
 
 - **Scope:** C03/C04 local peer protocol/fault cases. Create
   `client-cloud-websocket-cases.md`.
-- **Read:** Architecture [local peers](client-regression.md#local-cloud-and-websocket-peers);
-  [control spec](../architecture/control-plane.md) Registration and chat;
-  [JamNationApi](../../src/common/jam_nation_api.rs),
-  [Room](../../src/common/room.rs),
-  [WebSocket worker](../../src/common/websocket.rs),
-  [internal message type](../../src/common/websock_message.rs),
-  [client registration/ping](../../src/sound/client.rs).
+- **Read:** Architecture [local peers](../../testing/client-regression.md#local-cloud-and-websocket-peers);
+  [control spec](../../../architecture/control-plane.md) Registration and chat;
+  [JamNationApi](../../../../src/common/jam_nation_api.rs),
+  [Room](../../../../src/common/room.rs),
+  [WebSocket worker](../../../../src/common/websocket.rs),
+  [internal message type](../../../../src/common/websock_message.rs),
+  [client registration/ping](../../../../src/sound/client.rs).
 - **Design:** Minimal independent fake service with strict method/path/body
   matching, scripted responses, raw-message capture, local room/chat envelopes,
   Primus housekeeping, retry/read/write/delay/disconnect controls, and stable
@@ -206,11 +207,11 @@ ordering requirement for every future test.
 
 - **Scope:** C05 and C10 schemas/state expectations. Create
   `client-command-status-cases.md`. Signal verification belongs to T08.
-- **Read:** [command coverage](client-regression-coverage.md#c05-commands-and-routing)
-  and [status coverage](client-regression-coverage.md#c10-status-and-observable-state);
-  [ParamMessage/JamParam](../../src/sound/param_message.rs),
-  [client dispatch/status](../../src/sound/client.rs),
-  [engine dispatch/status](../../src/sound/jam_engine.rs).
+- **Read:** [command coverage](../../testing/client-regression-coverage.md#c05-commands-and-routing)
+  and [status coverage](../../testing/client-regression-coverage.md#c10-status-and-observable-state);
+  [ParamMessage/JamParam](../../../../src/sound/param_message.rs),
+  [client dispatch/status](../../../../src/sound/client.rs),
+  [engine dispatch/status](../../../../src/sound/jam_engine.rs).
 - **Design:** Frozen external command catalogue and status schema with case IDs,
   source-backed numeric ordering, coercions/defaults, routing destination,
   unsupported/no-op behavior, emitted fields/units, and ordered command sequences.
@@ -229,12 +230,12 @@ ordering requirement for every future test.
 ## T06: UDP peer and client room behavior
 
 - **Scope:** C06 packet/network/client-slot observations. Create `client-udp-cases.md`.
-- **Read:** [transport spec](../architecture/audio-transport.md),
-  [coverage](client-regression-coverage.md#c06-udp-room-behavior-and-remote-players);
-  [JamMessage](../../src/common/jam_packet.rs),
-  [JamSocket](../../src/sound/jam_socket.rs),
-  [engine network path](../../src/sound/jam_engine.rs),
-  [ChannelMap](../../src/sound/channel_map.rs), [Player](../../src/common/player.rs).
+- **Read:** [transport spec](../../../architecture/audio-transport.md),
+  [coverage](../../testing/client-regression-coverage.md#c06-udp-room-behavior-and-remote-players);
+  [JamMessage](../../../../src/common/jam_packet.rs),
+  [JamSocket](../../../../src/sound/jam_socket.rs),
+  [engine network path](../../../../src/sound/jam_engine.rs),
+  [ChannelMap](../../../../src/sound/channel_map.rs), [Player](../../../../src/common/player.rs).
 - **Design:** Independent byte encoder/decoder fixtures, packet journal and
   synthetic remote musicians, input schedules, header-only replies, and
   deterministic local network error/loss/burst controls.
@@ -252,11 +253,11 @@ ordering requirement for every future test.
 ## T07: ALSA devices, conversion, and fault injection
 
 - **Scope:** C07 virtual PCM/adapter cases. Create `client-alsa-cases.md`.
-- **Read:** Architecture [ALSA feasibility](client-regression.md#alsa-feasibility-and-fault-injection),
-  [sound callbacks](../architecture/sound-client.md#startup-and-callbacks);
-  [alsa_thread.rs](../../src/sound/alsa_thread.rs) all active PCM operations,
-  [SoundCallback](../../src/sound.rs), [client backend launch](../../src/sound/client.rs),
-  and [ALSA diagnostic](../../examples/alsa_io.rs) for prior art only.
+- **Read:** Architecture [ALSA feasibility](../../testing/client-regression.md#alsa-feasibility-and-fault-injection),
+  [sound callbacks](../../../architecture/sound-client.md#startup-and-callbacks);
+  [alsa_thread.rs](../../../../src/sound/alsa_thread.rs) all active PCM operations,
+  [SoundCallback](../../../../src/sound.rs), [client backend launch](../../../../src/sound/client.rs),
+  and [ALSA diagnostic](../../../../examples/alsa_io.rs) for prior art only.
 - **Design:** Two-cable feeder/client/recorder mapping using `snd-aloop`,
   start ordering, exact PCM negotiation preflight, independent signal generation/
   capture, and an injection approach for errors loopback cannot reproduce.
@@ -276,13 +277,13 @@ ordering requirement for every future test.
 ## T08: Signal, mixing, effects, and audio oracles
 
 - **Scope:** C08/C09 plus signal-correlated C10. Create `client-signal-cases.md`.
-- **Read:** [mixing spec](../architecture/mixing-and-buffering.md),
-  [engine flow](../architecture/sound-client.md#engine-frame-path);
-  [JamEngine](../../src/sound/jam_engine.rs), [Mixer](../../src/sound/mixer.rs),
-  [ChannelStrip](../../src/sound/channel_strip.rs), [Fader](../../src/sound/fader.rs),
-  [JitterBuffer](../../src/sound/jitter_buffer.rs),
-  [ClickTrack](../../src/sound/click_track.rs),
-  [pedal dependency](../../Cargo.toml), [pedal samples](../pedals.md).
+- **Read:** [mixing spec](../../../architecture/mixing-and-buffering.md),
+  [engine flow](../../../architecture/sound-client.md#engine-frame-path);
+  [JamEngine](../../../../src/sound/jam_engine.rs), [Mixer](../../../../src/sound/mixer.rs),
+  [ChannelStrip](../../../../src/sound/channel_strip.rs), [Fader](../../../../src/sound/fader.rs),
+  [JitterBuffer](../../../../src/sound/jitter_buffer.rs),
+  [ClickTrack](../../../../src/sound/click_track.rs),
+  [pedal dependency](../../../../Cargo.toml), [pedal samples](../../../pedals.md).
 - **Design:** Reusable signal fixture/oracle catalogue: silence, marked
   asymmetric channels, impulses, tones, steps, bounded amplitudes, and
   reproducible jitter/gap sequences. Mix references and real pinned DSP;
@@ -304,14 +305,14 @@ ordering requirement for every future test.
 ## T09: Pi and OS dependency boundaries
 
 - **Scope:** C11 and required OS controls for C12. Create `client-pi-os-cases.md`.
-- **Read:** Architecture [mock boundaries](client-regression.md#pi-and-other-mock-boundaries),
-  [hardware spec](../architecture/hardware-control.md);
-  [client hardware/admin seams](../../src/sound/client.rs),
-  [HardwareMessage/StatusLight](../../src/hw_control/status_light.rs),
-  [hardware worker](../../src/hw_control/hw_control_thread.rs),
-  [CodecControl/ScanMode](../../src/hw_control/codec_control.rs),
-  [AdcValue](../../src/hw_control/adc_value.rs), [PotValue](../../src/hw_control/pot_value.rs),
-  [MAC utility](../../src/utils.rs).
+- **Read:** Architecture [mock boundaries](../../testing/client-regression.md#pi-and-other-mock-boundaries),
+  [hardware spec](../../../architecture/hardware-control.md);
+  [client hardware/admin seams](../../../../src/sound/client.rs),
+  [HardwareMessage/StatusLight](../../../../src/hw_control/status_light.rs),
+  [hardware worker](../../../../src/hw_control/hw_control_thread.rs),
+  [CodecControl/ScanMode](../../../../src/hw_control/codec_control.rs),
+  [AdcValue](../../../../src/hw_control/adc_value.rs), [PotValue](../../../../src/hw_control/pot_value.rs),
+  [MAC utility](../../../../src/utils.rs).
 - **Design:** No-hardware product path plus fake hardware-present component
   path, selecting the lowest practical GPIO/I2C boundary. Identify existing
   seams and the minimum missing ones. Separate raw I/O simulation from
@@ -332,10 +333,10 @@ ordering requirement for every future test.
 
 - **Prerequisites:** T02, T04, T06, T07 peer/runner/PCM designs.
 - **Scope:** C13/C14. Create `client-lifecycle-cases.md`.
-- **Read:** Architecture [tiers](client-regression.md#execution-tiers-and-rollout);
-  [client loops](../../src/sound/client.rs), [engine timers](../../src/sound/jam_engine.rs),
-  [clock](../../src/common.rs), [MicroTimer](../../src/common/stream_time_stat.rs),
-  [Player](../../src/common/player.rs), plus prerequisite fault interfaces.
+- **Read:** Architecture [tiers](../../testing/client-regression.md#execution-tiers-and-rollout);
+  [client loops](../../../../src/sound/client.rs), [engine timers](../../../../src/sound/jam_engine.rs),
+  [clock](../../../../src/common.rs), [MicroTimer](../../../../src/common/stream_time_stat.rs),
+  [Player](../../../../src/common/player.rs), plus prerequisite fault interfaces.
 - **Design:** A small risk-based cross-boundary campaign, not a Cartesian
   combination of every failure. Cloud/chat outage during audio, PCM failure
   during commands/ping, UDP disappearance, queue pressure, repeated room/board
@@ -355,12 +356,14 @@ ordering requirement for every future test.
 
 ## T11: Integrating the implementation-ready plan
 
-- **Prerequisites:** T01-T10 plans/reports and the A15 runtime distribution
-  brief. An accepted owner decision is not required; if still open, preserve
-  that choice as an explicit implementation decision rather than assuming a
-  package format.
-- **Scope:** Create `client-suite-implementation.md`; update the parent index,
-  coverage-to-case/task links, and task status. No test implementation.
+- **Status:** Complete. The integrated output is
+  [client-suite-implementation.md](../../testing/client-suite-implementation.md); task
+  routing and coverage links are updated.
+- **Prerequisites:** T01-T10 handoffs. A15's owner decision remains open and is
+  recorded as a release-artifact decision; no package format is assumed.
+- **Scope:** Reconcile the shared test contracts; publish the implementation
+  sequence; update the parent index, coverage-to-case/task links, and task
+  status. No test implementation.
 - **Read:** Parent architecture/coverage and task outputs. Use focused source
   reads only to resolve conflicting claims, not another whole-repository audit.
 - **Design:** Reconcile runner/peer/signal/mock interfaces and shared case IDs,
@@ -377,10 +380,10 @@ ordering requirement for every future test.
   channel swap, mute leak, missing status field, file-effect, and retry errors.
   Set numeric tolerances before candidate comparison and retain raw failures.
   These are planned validations, not results already obtained.
-- **Validation:** Check all links/symbols, every coverage area/task route,
-  complete command inventory, real-versus-mocked path labels, and true
-  implementation prerequisites. Define an exit gate requiring implemented
-  tests to pass on the untouched reference and catch representative regressions.
+- **Validation:** Links, coverage routes, command inventory, real-versus-mocked
+  labels, prerequisite ordering, and the untouched-reference exit gate are
+  documented in the integrated plan. Repository link/status validation is
+  performed for this integration; no build, test, or reference run is claimed.
 - **Non-goals:** Declaring the suite complete based on plans, implementing
   proposed product changes, silently accepting gaps, or requiring the other
   WebSocket codebase for local execution.

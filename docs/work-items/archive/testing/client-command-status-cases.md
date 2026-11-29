@@ -40,7 +40,7 @@ Keep this path intact in R2 cases.
 
 ## Decoder contract and source-derived cases
 
-[ParamMessage::from_json](../../src/sound/param_message.rs) initializes
+[ParamMessage::from_json](../../../../src/sound/param_message.rs) initializes
 `iValue1`, `iValue2`, and `fValue` to zero and `sValue` to empty. It requires
 `param` to be an integer or numeric string convertible to a known `JamParam`.
 Supported integer fields accept JSON integers or parseable strings; a
@@ -267,7 +267,8 @@ success. Unsupported capability is `blocked`; missing journal/fixture is
 
 ## Implementation work breakdown
 
-Proposed paths are candidates for T11 reconciliation, not existing files.
+The [T11 implementation plan](../../testing/client-suite-implementation.md) consolidates
+these proposed paths; they are not implemented test files.
 
 | Work item | Proposed path | Dependencies | Acceptance |
 | --- | --- | --- | --- |
@@ -301,12 +302,14 @@ Proposed paths are candidates for T11 reconciliation, not existing files.
 
 ## Related docs
 
-- [Suite architecture](client-regression.md): parity and no-implementation-
+- [Suite architecture](../../testing/client-regression.md): parity and no-implementation-
   derived-oracle rules.
-- [Coverage map](client-regression-coverage.md): C05/C10 area owners.
-- [Control-plane spec](../architecture/control-plane.md): parse/route/status
+- [Coverage map](../../testing/client-regression-coverage.md): C05/C10 area owners.
+- [Control-plane spec](../../../architecture/control-plane.md): parse/route/status
   ownership and external protocol boundary.
 - [Cloud/WebSocket cases](client-cloud-websocket-cases.md): real client
   message-envelope injection and raw outgoing status capture.
 - [CLI/config/admin cases](client-config-admin-cases.md): T03 special routes.
-- [Planning tasks](client-regression-planning.md): T05 and T11 integration.
+- [Planning tasks](client-regression-planning.md): T05 handoff.
+- [Implementation plan](../../testing/client-suite-implementation.md): shared command/status
+  case routes and integration order.

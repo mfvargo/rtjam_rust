@@ -13,7 +13,7 @@ artifact and actual PCM parameters under T01/T02 before treating any result as
 a parity baseline.
 
 The test environment is a dedicated Linux VM owned by the
-[suite architecture](client-regression.md#alsa-feasibility-and-fault-injection).
+[suite architecture](../../testing/client-regression.md#alsa-feasibility-and-fault-injection).
 Never load `snd-aloop`, install packages, or modify audio configuration on the
 shared host. No physical Pi, host sound device, JACK runtime, production
 service, or user audio is needed.
@@ -254,7 +254,8 @@ capture/playback parity.
 
 ## Implementation work breakdown
 
-Paths are proposed for T11 reconciliation and do not yet exist.
+The [T11 implementation plan](../../testing/client-suite-implementation.md) consolidates
+these proposed paths; they are not implemented yet.
 
 | Work item | Proposed path | Dependencies | Acceptance |
 | --- | --- | --- | --- |
@@ -280,32 +281,34 @@ Paths are proposed for T11 reconciliation and do not yet exist.
 - T06 owns packet-level observations, T08 owns signal tolerances, and T10 owns
   integrated outage/long-duration schedules. T07 owns the PCM-specific inputs
   and captures those tasks consume.
-- The task index and parent coverage/index integration remain assigned to T11
-  by the planning-task convention. The T07 handoff does not certify test code,
-  the VM, or a passing reference suite.
+- The task index and parent coverage/index integration are complete in T11.
+  This T07 handoff does not certify test code, the VM, or a passing reference
+  suite.
 
 ## Implementation map
 
 | Behavior | Primary source |
 | --- | --- |
-| Capture/playback open, hardware/software parameters, conversion, reads, and writes | [ALSA adapter](../../src/sound/alsa_thread.rs) `run`, `open_record_dev`, `open_playback_dev`, `OutputBuffer`, `write_samples_io` |
-| Backend selection and worker priority | [client startup](../../src/sound/client.rs) `run`, `start_alsa_thread` |
-| Callback boundary used by the adapter harness | [SoundCallback](../../src/sound.rs) `is_running`, `process_inputs`, `get_playback_data` |
-| Full client CLI and ALSA device options | [rtjam_sound example](../../examples/rtjam_sound.rs) `Args`, `main` |
-| Standalone ALSA example; diagnostic prior art only | [alsa_io example](../../examples/alsa_io.rs) `main`; uses physical `hw:CODEC`, not a test fixture |
+| Capture/playback open, hardware/software parameters, conversion, reads, and writes | [ALSA adapter](../../../../src/sound/alsa_thread.rs) `run`, `open_record_dev`, `open_playback_dev`, `OutputBuffer`, `write_samples_io` |
+| Backend selection and worker priority | [client startup](../../../../src/sound/client.rs) `run`, `start_alsa_thread` |
+| Callback boundary used by the adapter harness | [SoundCallback](../../../../src/sound.rs) `is_running`, `process_inputs`, `get_playback_data` |
+| Full client CLI and ALSA device options | [rtjam_sound example](../../../../examples/rtjam_sound.rs) `Args`, `main` |
+| Standalone ALSA example; diagnostic prior art only | [alsa_io example](../../../../examples/alsa_io.rs) `main`; uses physical `hw:CODEC`, not a test fixture |
 
 ## Related docs
 
-- [Suite architecture](client-regression.md): dedicated VM and test
+- [Suite architecture](../../testing/client-regression.md): dedicated VM and test
   environment requirements.
-- [Coverage map](client-regression-coverage.md): C07 ownership and adjacent
+- [Coverage map](../../testing/client-regression-coverage.md): C07 ownership and adjacent
   C06/C08 paths.
-- [Planning tasks](client-regression-planning.md): T07 scope and T11
-  integration ownership.
-- [Sound client](../architecture/sound-client.md#startup-and-callbacks):
+- [Planning tasks](client-regression-planning.md): T07 scope.
+- [Implementation plan](../../testing/client-suite-implementation.md): integrated runner,
+  peer, PCM, and signal implementation order.
+- [Sound client](../../../architecture/sound-client.md#startup-and-callbacks):
   adapter lifecycle and callback flow.
 - [Runner design](client-test-runner.md): PCM allocation, startup readiness,
   isolation, and teardown.
 - [UDP cases](client-udp-cases.md): independent packet observations at the
   client network boundary.
-- T08's signal handoff will own waveform tolerances; it is not yet available.
+- The [T08 signal handoff](client-signal-cases.md) owns waveform fixtures and
+  tolerances; reference calibration and numeric tolerances remain unexecuted.

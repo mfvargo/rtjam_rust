@@ -4,29 +4,29 @@
 
 Define the test VM, per-case resource ownership, child-process lifecycle,
 readiness evidence, observation journal, result categories, and first vertical
-slice for the [client regression suite](client-regression.md).
+slice for the [client regression suite](../../testing/client-regression.md).
 
 **Planning status:** complete for T02. No VM, supervisor, mock peer, virtual
 PCM, or isolation check has been provisioned or executed. The initial runner
 launches the T01 executable directly; this does not select the production
 distribution format. The open native-versus-container discussion is
-[A15](../architecture/next-analysis.md#a15-runtime-packaging-and-distribution-direction).
+[A15](../../architecture/next-analysis.md#a15-runtime-packaging-and-distribution-direction).
 
 ## Source-backed runner constraints
 
 - The product client is the `rtjam_sound` Cargo example. Its CLI has an ALSA
   flag and input/output device arguments; use the exact argument names/defaults
-  from [the example](../../examples/rtjam_sound.rs) and pass explicit virtual
+  from [the example](../../../../examples/rtjam_sound.rs) and pass explicit virtual
   PCM names in end-to-end cases.
-- [client::run](../../src/sound/client.rs) loads `settings.json` relative to
+- [client::run](../../../../src/sound/client.rs) loads `settings.json` relative to
   the process working directory, attempts registration, and retries forever
   at two-second intervals while no token is obtained. It starts WebSocket and
   optional hardware threads, sleeps one second before creating the engine,
   then starts ALSA/JACK and ping threads before entering
-  [run_main_loop](../../src/sound/client.rs). A process-alive check or a fixed
+  [run_main_loop](../../../../src/sound/client.rs). A process-alive check or a fixed
   sleep is therefore not startup readiness.
-- [JamEngine::new](../../src/sound/jam_engine.rs) constructs a UDP socket on
-  fixed port `9991`. [sock_with_tos::new](../../src/common/sock_with_tos.rs)
+- [JamEngine::new](../../../../src/sound/jam_engine.rs) constructs a UDP socket on
+  fixed port `9991`. [sock_with_tos::new](../../../../src/common/sock_with_tos.rs)
   binds `0.0.0.0:9991` and unwraps socket setup errors. Only one client may own
   this port in a network namespace at a time.
 - The main loop is intentionally long-running and has no ordinary stop path.
@@ -34,13 +34,13 @@ distribution format. The open native-versus-container discussion is
   handles are not joined before the main loop. `StopAudio` is not equivalent
   to stopping the process. Supervise the whole process tree and treat harness
   teardown as distinct from a product graceful-shutdown assertion.
-- [ALSA setup](../../src/sound/alsa_thread.rs) requests two-channel S16
+- [ALSA setup](../../../../src/sound/alsa_thread.rs) requests two-channel S16
   interleaved capture and mmap-interleaved playback with fixed rate/period
   settings. The ALSA adapter and exact loopback/fault feasibility belong to
   [T07](client-regression-planning.md#t07-alsa-devices-conversion-and-fault-injection);
   this runner allocates and records the device capability without replacing
   those behavior tests.
-- [get_my_mac_address](../../src/utils.rs) uses the system's MAC address when
+- [get_my_mac_address](../../../../src/utils.rs) uses the system's MAC address when
   available. Give each isolated test environment a deterministic virtual MAC
   and record it; do not let an external network or host interface determine
   client identity.
@@ -53,7 +53,7 @@ distribution format. The open native-versus-container discussion is
 ## Environment topology
 
 Use the dedicated Linux VM proposed by the
-[suite architecture](client-regression.md#recommended-dedicated-environment).
+[suite architecture](../../testing/client-regression.md#recommended-dedicated-environment).
 The VM, not a generic container on a shared host, owns the kernel audio loopback,
 network namespace, filesystem snapshot, and process supervisor.
 
@@ -303,24 +303,26 @@ pass from a null PCM or from process liveness.
 | R02-5: Journal/result writer | Append-only events, environment/artifact manifests, raw-blob checksums, terminal classifications | A synthetic run can be replayed and audited without changing raw data; failures are not success-shaped |
 | R02-6: Vertical slice | After T04/T06/T07 define peer and PCM contracts, run one local fixture + marked ALSA path + UDP observation using the reference artifact | A fresh-reference replay passes the declared external assertions, or emits a specific `blocked`/failure result with diagnostics |
 
-The proposed harness location is `tools/client-regression/`, subject to T11
-integration. Keep VM lifecycle control and guest case execution as small
-components rather than introducing a generic distributed test framework. Do
-not implement a container runner before A15 decides whether the shipped image
-must itself be a regression artifact.
+The integrated plan uses `tools/client-regression/` as the proposed harness
+root. Keep VM lifecycle control and guest case execution as small components
+rather than introducing a generic distributed test framework. Do not
+implement a container runner before A15 decides whether the shipped image must
+itself be a regression artifact.
 
 ## Related docs
 
-- [Suite architecture](client-regression.md): boundary rules and broad topology.
-- [Coverage map](client-regression-coverage.md): C02 readiness and C15
+- [Suite architecture](../../testing/client-regression.md): boundary rules and broad topology.
+- [Coverage map](../../testing/client-regression-coverage.md): C02 readiness and C15
   environment/oracle-integrity coverage.
 - [CLI/config/admin cases](client-config-admin-cases.md): process inputs,
   safe fixture tools, and expected file/exit observations.
 - [Cloud/WebSocket cases](client-cloud-websocket-cases.md): local peer
   lifecycle, protocol capture, and scenario-control requirements.
-- [Planning tasks](client-regression-planning.md): T02 handoff and T10/T11
+- [Planning tasks](client-regression-planning.md): T02 handoff and T10
   dependencies.
+- [Implementation plan](../../testing/client-suite-implementation.md): integrated work
+  sequence and C15 acceptance gate.
 - [Build baseline](client-build-baseline.md): immutable artifact identity and
   build provenance.
-- [Runtime/development](../architecture/runtime-and-development.md): current
+- [Runtime/development](../../../architecture/runtime-and-development.md): current
   CLI, runtime, native dependency, and validation facts.

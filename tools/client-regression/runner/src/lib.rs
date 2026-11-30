@@ -159,6 +159,8 @@ enum Fixture {
         port: u16,
         path: String,
         messages: Vec<WebsocketMessage>,
+        #[serde(default)]
+        send_after_http_hold: Option<String>,
     },
     Audio {
         id: String,
@@ -410,7 +412,7 @@ impl Case {
         blockers
     }
 
-    /// The experimental client probe supports only the initial duration slice.
+    /// The experimental client probe supports a single client and bounded hold cases.
     pub fn client_probe_blockers(&self) -> Vec<&'static str> {
         let mut blockers = Vec::new();
         let client_id = match self.single_client_probe_info() {
@@ -420,8 +422,33 @@ impl Case {
                 None
             }
         };
-        if !matches!(self.schedule.release, Release::Elapsed { .. }) {
-            blockers.push("client probe supports elapsed holds only");
+        let scheduled_ws = self.fixtures.iter().find_map(|fixture| match fixture {
+            Fixture::Websocket {
+                send_after_http_hold: Some(id),
+                ..
+            } => Some(id.as_str()),
+            _ => None,
+        });
+        match &self.schedule.release {
+            Release::Elapsed { .. } if scheduled_ws.is_some() => {
+                blockers
+                    .push("client probe WebSocket stimulus requires an observed WebSocket release");
+            }
+            Release::ObservedEvent { event, .. }
+                if scheduled_ws.is_none()
+                    || event.kind != EventKind::WebsocketMessageReceived
+                    || event.peer_actor.as_deref() != client_id
+                    || !matches!(
+                        self.fixture(&event.actor),
+                        Ok(Fixture::Websocket {
+                            send_after_http_hold: Some(_),
+                            ..
+                        })
+                    ) =>
+            {
+                blockers.push("client probe event release requires a scheduled WebSocket stimulus and client message");
+            }
+            _ => {}
         }
         for capability in &self.requires {
             if matches!(capability, Capability::TestDriverEventsV1) {
@@ -451,13 +478,18 @@ impl Case {
             blockers.push("client probe requires one HTTP, WebSocket and audio fixture");
         }
         if self.fixtures.iter().any(|fixture| match fixture {
-            Fixture::Websocket { messages, .. } => messages.iter().any(|message| {
+            Fixture::Websocket {
+                messages,
+                send_after_http_hold,
+                ..
+            } => messages.iter().any(|message| {
                 Some(message.peer_actor.as_str()) != client_id
-                    || message.direction == WebsocketDirection::Sent
+                    || (message.direction == WebsocketDirection::Sent
+                        && Some(message.id.as_str()) != send_after_http_hold.as_deref())
             }),
             _ => false,
         }) {
-            blockers.push("client probe supports only incoming messages from its single client");
+            blockers.push("client probe supports only its single client's messages and one scheduled outbound message");
         }
         blockers
     }
@@ -556,7 +588,12 @@ impl Case {
                 {
                     return Err(invalid("test driver requires test_driver_events_v1"));
                 }
-                Fixture::Websocket { path, messages, .. } => {
+                Fixture::Websocket {
+                    path,
+                    messages,
+                    send_after_http_hold,
+                    ..
+                } => {
                     if !capabilities.contains(&Capability::WebsocketPeerV1) {
                         return Err(invalid("WebSocket fixture requires websocket_peer_v1"));
                     }
@@ -567,6 +604,16 @@ impl Case {
                         validate_id("WebSocket message peer_actor", &message.peer_actor)?;
                         if !ids.insert(&message.id) {
                             return Err(invalid("duplicate WebSocket message id"));
+                        }
+                        if let Some(id) = send_after_http_hold {
+                            validate_id("WebSocket scheduled message id", id)?;
+                            if !messages.iter().any(|message| {
+                                message.id == *id && message.direction == WebsocketDirection::Sent
+                            }) {
+                                return Err(invalid(
+                                    "WebSocket scheduled message must name a declared sent message",
+                                ));
+                            }
                         }
                         if message.payload.len() > 1024 * 1024 {
                             return Err(invalid("WebSocket message exceeds size limit"));
@@ -1108,15 +1155,32 @@ mod tests {
     }
 
     #[test]
-    fn client_probe_accepts_duration_but_rejects_unimplemented_event_case() {
+    fn client_probe_accepts_duration_and_scheduled_client_event_only() {
         let duration = Case::from_json(CLIENT_DURATION.as_bytes()).unwrap();
         assert!(duration.client_probe_blockers().is_empty());
         assert!(!duration.execution_blockers().is_empty());
         let event = Case::from_json(CLIENT_EVENT.as_bytes()).unwrap();
-        assert!(event
-            .client_probe_blockers()
-            .contains(&"client probe supports elapsed holds only"));
         assert!(!event.client_probe_blockers().is_empty());
+        let scheduled =
+            Case::from_json(include_bytes!("../examples/client-primus-event-hold.json")).unwrap();
+        assert!(scheduled.client_probe_blockers().is_empty());
+        let unscheduled = case_with_change(
+            include_str!("../examples/client-primus-event-hold.json"),
+            |case| {
+                case["fixtures"][1]["send_after_http_hold"] = json!(null);
+            },
+        )
+        .unwrap();
+        assert!(unscheduled
+            .client_probe_blockers()
+            .contains(&"client probe event release requires a scheduled WebSocket stimulus and client message"));
+        assert!(case_with_change(
+            include_str!("../examples/client-primus-event-hold.json"),
+            |case| {
+                case["fixtures"][1]["send_after_http_hold"] = json!("join-room");
+            }
+        )
+        .is_err());
         let outbound = case_with_change(CLIENT_DURATION, |case| {
             case["fixtures"][1]["messages"].as_array_mut().unwrap().push(json!({
                 "id": "outbound", "direction": "sent", "peer_actor": "client", "payload": "hello"
@@ -1125,7 +1189,7 @@ mod tests {
         .unwrap();
         assert!(outbound
             .client_probe_blockers()
-            .contains(&"client probe supports only incoming messages from its single client"));
+            .contains(&"client probe supports only its single client's messages and one scheduled outbound message"));
     }
 
     #[test]

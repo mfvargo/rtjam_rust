@@ -10,7 +10,7 @@ supervises required fixtures and the selected client artifact, applies
 case-defined stimuli/faults, records observations, and proves cleanup.
 
 The runner currently has a case validator, fixture-only self-test and
-fixture-only Docker supervisor and an experimental real-client duration path; see its
+fixture-only Docker supervisor and experimental real-client hold paths; see its
 [current-state contract](../../architecture/client-regression-runner.md).
 The full lifecycle and client suite are not implemented. Use the
 existing stable build environment and record the actual
@@ -253,7 +253,7 @@ are integrated with real actors.
   Define the control interface and self-test its framing, bounded waits,
   unexpected traffic and verified shutdown before using it as a case actor.
 
-**Result:** The independent peer library now provides ordered HTTP scripts
+**Initial synthetic result:** The independent peer library provides ordered HTTP scripts
 (including structural JSON registration and subsequent requests), a
 single-connection WebSocket peer, and a loopback UDP peer with masked literal
 packet expectations. Focused peer tests cover holds, deadlines, malformed and
@@ -261,11 +261,11 @@ unexpected traffic, raw wire observations and teardown. The runner's
 `peer-self-test` starts, observes and stops all three with synthetic traffic,
 one journal and hashed evidence; see the
 [current-state contract](../../architecture/client-regression-runner.md#synthetic-client-facing-peer-interfaces).
-This is not a real-client run or the full T04/T06 inventories. WebSocket and
-UDP are not yet case-driven, HTTP case sequences run only with synthetic traffic,
-and the event example's separate client and peer connections need the later
-multi-connection extension before that example can execute. Keep those
-capabilities blocked until their actual runner integration exists.
+That self-test was not a real-client run or the full T04/T06 inventories.
+Tasks 7 and 8 subsequently integrated narrow real-client HTTP and WebSocket
+cases; UDP is not yet case-driven, and the original event example's separate
+client and peer connections still need a multi-connection extension. Keep
+unsupported capabilities blocked until their actual runner integration exists.
 
 ### 7. Integrate and observe the unmodified client — duration-probe integration complete
 
@@ -351,8 +351,8 @@ dispatch and HTTP-completion failures were retained. See the
 for exact scope, identity and evidence. This completes the narrow duration
 integration for this narrowed Task 7 scope.
 
-Task 7 is complete under this duration-probe acceptance. Task 8 still must
-execute the observed-event case and replay both E06 cases. Task 9 owns the
+Task 7 is complete under this duration-probe acceptance. Task 8 subsequently
+executed the observed-event case and replayed both E06 cases. Task 9 owns the
 meaningful UDP/audio/room-streaming assertion. Keep unsupported general
 real-client capabilities blocked, and retain the silent capture as evidence
 without treating it as either streaming success or a Task 7 failure.
@@ -412,7 +412,7 @@ restoration of the previously empty timer. This is still synthetic; it does not
 run the case schedule or the product client. Its journal and raw captures are
 retained in the session workspace.
 
-### 8. Execute and replay the E06 cases on the host (E06)
+### 8. Execute and replay the E06 cases on the host (E06) — complete
 
 - Run one elapsed-duration hold and one bounded observed-event release using
   the unchanged reference, then repeat each from an equivalent clean
@@ -429,6 +429,53 @@ retained in the session workspace.
   require room connection or usable streaming. Task 9 owns room-connect and
   audio acceptance and must distinguish startup-only discontinuities from
   persistent steady-state errors.
+
+**Case assertions before execution:** The duration case expects the literal
+registration and ping exchanges, WebSocket create/join messages and a completed
+capture. Its registration response must be held for 2,500 ms within 1,500 ms
+tolerance. The single-client event case releases registration normally, holds
+the first ping response, and sends a scripted Primus ping after that hold is
+observed. It expects the unchanged client to create and join its token-named
+control room and reply with a Primus pong while the HTTP ping remains held;
+the correlated client pong releases it within a 10-second event deadline.
+Independently inspect retained HTTP bytes and WebSocket wire
+frames against literal expectations, hold/trigger/release source ordering,
+case-specific deadlines, evidence hashes and cleanup on each attempt. Capture
+completion is an observation, not an assertion of audible or UDP streaming.
+
+**Result:** On `genie1`, both cases passed twice with the unmodified reference
+artifact and the same runner, image and recorded host/PCM configuration.
+Independent inspection checked literal HTTP requests/responses, decoded
+WebSocket frames, evidence hashes, source-time order and cleanup. Duration
+source holds were 2,744.667 and 2,736.611 ms (allowed 2,500–4,000 ms).
+Event hold-to-pong times were 420.195 and 387.341 ms; pong-to-response-release
+times were 473.010 and 365.888 ms, respectively. All four 48,000-frame captures
+were silent. No UDP room or usable audio was asserted, and neither case
+establishes an application timeout.
+
+The first event attempt used a different, handshake-gated design and failed
+with a WebSocket reset after the client reported `HandshakeError::Interrupted`;
+the client uses a 200 ms read timeout during its handshake. Cleanup was
+verified. The passing case instead sends Primus ping on the established
+connection after the HTTP hold and observes the client's pong. All five
+attempts, their descriptors and an independent verifier are retained in the
+session workspace under `files/client-task8/`; their archive SHA-256 values are:
+
+| Attempt | Archive SHA-256 |
+| --- | --- |
+| event-1 (failed handshake gate) | `f032c017731b27ff9d838e44e12195fa56ed119295e1649d440a4cc923f3e866` |
+| event-2 | `0ce07ab0c86d679cadf999567b5ec8441ff494a5b701547f8f105198484d6863` |
+| event-3 | `7c696b7569b4930d99805284667b9a22219b24975b4337a551da412e4862b6f2` |
+| duration-1 | `129e3573dd93b9231055347e689384c23bb767736c71ffcc9d7319929431cdc1` |
+| duration-2 | `c57d1f083b6fd2db5a5fedee872b5a1a674d25c59754890acb99d17f242434be` |
+
+The four passing attempts used reference SHA-256
+`42881cee8e7f6ee8905cb1dff991c7aae62af6750622b882102446e3f3f14d7b`,
+manifest `1f86dac708deb62264c04d327629a0efef00ae00100e448dbedbdc1bd44a0145`,
+runner `0ed7c5c1085b73686c1b4c5ed7f2ec45231e39ed79f31313e1c89a400e5b24fa`
+and image `e287ae72e31e18929bcfebd6863b8073c3a3f451468ef51df1c5633ad1e088ed`.
+The image uses a mutable base and unpinned packages; matching recorded identity
+does not establish a reproducible build or release-gate parity.
 
 ### 9. Complete the broader first regression slice (R02-6)
 
@@ -450,10 +497,9 @@ retained in the session workspace.
   liveness. Release-gate calibration and five planned reference replays remain
   later work (E08), not a claim made by this slice.
 
-**Next task:** Task 8. Exercise an observed-event release and replay both E06
-cases; retain the silent duration-probe capture as evidence, not as a streaming
-verdict. Task 9 establishes room/audio streaming with deterministic UDP
-observation and injection. After Task 9, assess audio continuity over a several-minute
+**Next task:** Task 9 establishes room/audio streaming with deterministic UDP
+observation and injection. Retain the silent E06 captures as evidence, not as a
+streaming verdict. After Task 9, assess audio continuity over a several-minute
 steady-state observation, excluding the separately recorded startup interval
 from the continuity assertion and using a nonrepeating counter oracle.
 E08 owns that longer observation; it should report gaps/errors and duration,

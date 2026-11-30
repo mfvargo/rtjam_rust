@@ -1,4 +1,4 @@
-//! Experimental single-client duration case, run only inside the supervised container.
+//! Experimental single-client hold cases, run only inside the supervised container.
 use crate::audio_fixture::{AudioEvent, AudioFixture, ProbeOptions, StudyOptions};
 use crate::client_actor::ClientProcess;
 use crate::evidence::write_blob;
@@ -212,6 +212,16 @@ fn exercise(
         });
     let ws_id = ws_id.ok_or_else(|| Failure::harness("missing WebSocket fixture"))?;
     let audio_id = audio_id.ok_or_else(|| Failure::harness("missing audio fixture"))?;
+    let stimulus_id = match case
+        .fixture(ws_id)
+        .map_err(|e| Failure::harness(e.to_string()))?
+    {
+        Fixture::Websocket {
+            send_after_http_hold,
+            ..
+        } => send_after_http_hold.as_deref(),
+        _ => return Err(Failure::harness("missing WebSocket fixture")),
+    };
     let total_ms = case
         .deadlines_ms
         .startup
@@ -361,6 +371,8 @@ fn exercise(
     let mut captured = false;
     let mut released = false;
     let mut held_at = None;
+    let mut stimulus_at = None;
+    let mut trigger_at = None;
     let mut observation_end = None;
     let mut raw_sequence = 0usize;
     let response_count = match case
@@ -454,27 +466,50 @@ fn exercise(
                     if o.event.correlation_id.as_deref() == Some(request_id) {
                         if o.event.kind == EventKind::HttpResponseHeld {
                             held_at = Some(o.at);
+                            if let Some(id) = stimulus_id {
+                                ws.send(id).map_err(|e| {
+                                    Failure::harness(format!("schedule WebSocket stimulus: {e}"))
+                                })?;
+                                journal
+                                    .record(
+                                        ws_id,
+                                        "stimulus_issued",
+                                        &json!({"id": id, "after": o.event}),
+                                    )
+                                    .map_err(|e| Failure::harness(e.to_string()))?;
+                            }
                         }
                         if o.event.kind == EventKind::HttpResponseReleased {
                             let held =
                                 held_at.ok_or_else(|| Failure::harness("release without hold"))?;
-                            let Release::Elapsed {
-                                milliseconds,
-                                tolerance_ms,
-                            } = case.schedule.release
-                            else {
-                                unreachable!()
-                            };
                             let elapsed = o
                                 .at
                                 .checked_duration_since(held)
                                 .ok_or_else(|| Failure::harness("out-of-order HTTP timestamps"))?;
-                            let min = Duration::from_millis(milliseconds);
-                            if elapsed < min || elapsed - min > Duration::from_millis(tolerance_ms)
-                            {
-                                return Err(Failure::harness(
-                                    "source hold duration outside tolerance",
-                                ));
+                            match &case.schedule.release {
+                                Release::Elapsed {
+                                    milliseconds,
+                                    tolerance_ms,
+                                } => {
+                                    let min = Duration::from_millis(*milliseconds);
+                                    if elapsed < min
+                                        || elapsed - min > Duration::from_millis(*tolerance_ms)
+                                    {
+                                        return Err(Failure::harness(
+                                            "source hold duration outside tolerance",
+                                        ));
+                                    }
+                                }
+                                Release::ObservedEvent { .. } => {
+                                    let trigger = trigger_at.ok_or_else(|| {
+                                        Failure::harness("release without observed trigger")
+                                    })?;
+                                    if o.at < trigger {
+                                        return Err(Failure::harness(
+                                            "HTTP response released before trigger",
+                                        ));
+                                    }
+                                }
                             }
                         }
                     }
@@ -530,6 +565,23 @@ fn exercise(
             Ok(WsEvent::Observation { event, at }) => {
                 journal.record(ws_id, "fixture_event", &json!({"event": event, "source_monotonic_ns": at.duration_since(origin).as_nanos()}))
                     .map_err(|e| Failure::harness(e.to_string()))?;
+                if event.kind == EventKind::WebsocketMessageSent
+                    && event.correlation_id.as_deref() == stimulus_id
+                {
+                    if held_at.is_none_or(|held| at < held) {
+                        return Err(Failure::harness("WebSocket stimulus sent before HTTP hold"));
+                    }
+                    stimulus_at = Some(at);
+                }
+                if matches!(&case.schedule.release, Release::ObservedEvent { event: trigger, .. } if trigger == &event)
+                {
+                    if stimulus_at.is_none_or(|sent| at < sent) {
+                        return Err(Failure::harness(
+                            "WebSocket trigger observed before stimulus",
+                        ));
+                    }
+                    trigger_at = Some(at);
+                }
                 let decision = scheduler.observe(&event, Instant::now());
                 observed.push(event);
                 handle_decision(decision, http, journal, &mut released)?;

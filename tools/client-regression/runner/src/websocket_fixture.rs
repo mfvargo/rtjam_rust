@@ -91,15 +91,13 @@ impl WebsocketFixture {
                 }),
             }
         }
-        let peer = WebSocketPeer::start(
-            *port,
-            websocket::Script {
-                path: path.clone(),
-                expected,
-                outbound,
-                deadline: timeout,
-            },
-        )?;
+        let script = websocket::Script {
+            path: path.clone(),
+            expected,
+            outbound,
+            deadline: timeout,
+        };
+        let peer = WebSocketPeer::start(*port, script)?;
         Ok(Self {
             peer,
             actor: actor.to_owned(),

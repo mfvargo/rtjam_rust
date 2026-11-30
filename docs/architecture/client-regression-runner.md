@@ -46,9 +46,13 @@ image.
 `client-probe <case.json> <new-output-dir> <manifest.json> <artifact>` runs
 on the Docker host as root under the same audio lease and recovery lifecycle.
 It supports one `rtjam_sound` actor, one HTTP fixture, one single-client
-WebSocket fixture with incoming scripted messages, one audio fixture, and an
-elapsed HTTP hold. It rejects event-release cases, extra actors, test drivers
-and outgoing WebSocket scripts before allocation. The client must use
+WebSocket fixture, and one audio fixture. It supports an elapsed HTTP hold or
+an observed client WebSocket message following one declared fixture send.
+For the latter, `send_after_http_hold` names a literal sent message; it is
+queued after the held-response observation, and source timestamps must order
+hold, send, client trigger and release. It rejects extra actors, test drivers,
+other outbound messages and unsupported event-release shapes before allocation.
+The client must use
 `hw:Loopback,1,0` capture and `hw:Loopback,1,1` playback. The example
 duration descriptor's placeholder image digest must be replaced with a
 locally available image ID; the image must contain `iproute2`, CA certificates
@@ -77,8 +81,20 @@ and three HTTP completion-accounting failures, are retained along with two
 earlier passing observations in `files/client-task7/evidence.tar`; the final
 attempt is in `files/client-task7/final-attempt.tar` in the session workspace.
 The host timer was restored, the inspected PCM endpoints closed and the
-container removed. These attempts do not complete the E06 event case or
-establish reference parity.
+container removed. These attempts alone did not establish the E06 event case or
+reference parity.
+
+The [single-client Primus event case](../../tools/client-regression/runner/examples/client-primus-event-hold.json)
+holds the HTTP ping response, sends a literal Primus ping, and releases on the
+actual client pong. On `genie1`, this case and the duration case each passed
+twice from equivalent recorded environments, with independent checks of raw
+HTTP/WebSocket bytes, source ordering, hold duration, hashes and cleanup. The
+four captures were silent and do not establish streaming. An earlier attempt
+gated the WebSocket handshake and failed when the client timed out; its
+evidence is retained. The final tested runner SHA-256 is
+`0ed7c5c1085b73686c1b4c5ed7f2ec45231e39ed79f31313e1c89a400e5b24fa`.
+See the [controller plan](../work-items/testing/rust-environment-controller.md#8-execute-and-replay-the-e06-cases-on-the-host-e06--complete)
+for timings, evidence locations and limitations.
 
 Successful validation means **only** that the descriptor parses and satisfies
 the current static checks. The command separately reports execution blockers;
@@ -120,7 +136,8 @@ The [client duration](../../tools/client-regression/runner/examples/client-durat
 and [client event](../../tools/client-regression/runner/examples/client-event-hold.json)
 examples describe real-client cases. Normal `run` remains blocked for both;
 the elapsed example can be used with `client-probe` after supplying the image.
-The event example remains unsupported.
+The multi-actor event example remains unsupported; the single-client Primus
+event example above is supported by `client-probe`.
 Their image digest and the event example's scripted-peer digest are
 placeholders. Their reference manifest digest identifies the local baseline
 captured in [reference build notes](runtime-and-development.md#reference-client-artifact);
@@ -294,13 +311,13 @@ starts all three, exercises them with synthetic local clients, records a single
 runner journal and hashed raw evidence, and verifies peer shutdown. Its
 terminal result is scoped to the synthetic check, not client parity.
 
-These are library and adapter interfaces, not case-driven WebSocket or UDP
-execution. HTTP sequences run only with a synthetic client, not the product.
+These library interfaces support the narrow case-driven HTTP and WebSocket
+client probe described above; case-driven UDP execution is not implemented.
 The current WebSocket peer does not
 implement multiple simultaneous clients, reconnect, or the planned correlated
 multi-actor event example. The example's separate peer and client connections
-therefore require additional integration. UDP cases and client port `9991`
-isolation remain future work.
+therefore require additional integration. UDP cases remain future work; the
+single-client network namespace isolates its fixed port `9991`.
 
 The Docker `run` path supports that same fixture-only vocabulary. It verifies
 the manifest digest and role, the selected artifact digest, and the local
@@ -409,8 +426,9 @@ It is implemented for HTTP fixtures; exact matching remains the default.
 
 The descriptor vocabulary is intentionally limited: no UDP script, full
 configuration matrix, arbitrary actor executable, or broader suite cases are
-implemented. Actor supervision, case-driven WebSocket observations and virtual
-audio remain blocked regardless of syntactic validation.
+implemented. General actor supervision, WebSocket observations and virtual
+audio remain blocked for normal `run`; only the narrow experimental client
+probe implements the subset described above.
 
 ### Synthetic audio probe
 

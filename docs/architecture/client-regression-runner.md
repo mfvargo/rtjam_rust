@@ -22,6 +22,84 @@ cargo test --manifest-path tools/client-regression/peers/rtjam_peer/Cargo.toml
 cargo test --manifest-path tools/client-regression/runner/Cargo.toml
 ```
 
+## Real-client execution architecture
+
+The experimental `client-probe` runs the **actual supplied `rtjam_sound`
+executable as a child process inside a disposable Docker container**, not on
+the host and not in a separate container. The host runs the supervisor; the
+same runner executable is staged into the container and runs there as the
+client worker. Its local fixtures and the client share the container's network
+namespace:
+
+```mermaid
+flowchart TB
+    subgraph host["Docker host"]
+        inputs["JSON case + manifest + client executable + image"]
+        supervisor["Runner supervisor<br/>identity, Docker, lease, cleanup"]
+        alsa["Host kernel ALSA<br/>Loopback cables + Dummy clock"]
+        output["Host output<br/>journal, summary, worker evidence"]
+
+        subgraph container["Disposable container: network none"]
+            worker["Runner client worker<br/>scheduling and observations"]
+            client["Actual rtjam_sound<br/>child process"]
+            http["HTTP fixture<br/>registration and ping"]
+            ws["WebSocket fixture<br/>commands and telemetry"]
+            udp["UDP audio peer<br/>streaming cases only"]
+            audio["Audio fixture<br/>feeder, recorder, clock"]
+
+            worker -->|"starts and controls"| client
+            worker -->|"schedules and observes"| http
+            worker -->|"schedules and observes"| ws
+            worker -->|"schedules and observes"| udp
+            worker -->|"controls"| audio
+            client <-->|"HTTP over loopback"| http
+            client <-->|"WebSocket over loopback"| ws
+            client <-->|"UDP audio over loopback"| udp
+        end
+
+        inputs --> supervisor
+        supervisor -->|"creates container; stages and starts worker"| worker
+        audio -->|"feeder writes Loopback 0,0"| alsa
+        alsa -->|"Loopback 1,0 capture"| client
+        client -->|"Loopback 1,1 playback"| alsa
+        alsa -->|"recorder reads Loopback 0,1"| audio
+        worker -->|"transcript and raw evidence copied out"| supervisor
+        supervisor --> output
+    end
+```
+
+In outline:
+
+1. The host supervisor validates the case, verifies the artifact and image
+   identities, acquires the host audio lease, and prepares the virtual ALSA
+   devices. It creates a container with no external network and only the
+   required virtual audio devices attached, then stages and rechecks the case,
+   client executable and runner. A synthetic MAC is provisioned inside the
+   isolated network namespace; it is not an external network connection.
+2. The container worker starts its local HTTP, WebSocket and audio fixtures
+   and, for streaming cases, a UDP peer. Once ready, it launches the client
+   with case-owned settings pointing to those local fixtures. The HTTP and
+   WebSocket peers stand in for the service; the UDP peer supplies scripted
+   audio replies, not a full broadcast server.
+3. The audio fixture writes a known signal into a host-kernel Loopback cable
+   that the client reads as microphone input. A second cable carries the
+   client's playback to the fixture's recorder. Dummy supplies the clock;
+   the container accesses these shared kernel devices through the attached
+   device nodes, not a physical sound card.
+4. The worker drives the JSON-described scenario, checks its applicable
+   observations and records evidence. The supervisor copies and verifies
+   that evidence, removes the container, restores host audio state and
+   writes the terminal result. The host journal's terminal result is
+   authoritative, including cleanup status.
+
+The general `run` path does **not** execute the client; it is fixture-only.
+Even `client-probe` implements only the supported single-client case shapes.
+Hold-only cases do not assert usable audio; streaming cases add specific
+UDP and playback assertions. These local peers do not establish live service
+interoperability, full-system behavior or long-duration stability.
+
+## Commands and execution modes
+
 For the Docker path, use
 `rtjam-regression-runner run <case.json> <new-output-dir> <manifest.json> <artifact>`.
 First replace the fixture example's placeholder artifact-manifest digest and

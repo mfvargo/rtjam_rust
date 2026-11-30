@@ -7,6 +7,7 @@ use crate::fixture_selftest::Recorder;
 use crate::http_fixture::{FixtureEvent as HttpEvent, HttpFixture};
 use crate::journal::{Cleanup, Outcome};
 use crate::schedule::{Decision, Scheduler};
+use crate::stream_schedule::{Action as StreamAction, StreamSchedule};
 use crate::websocket_fixture::{FixtureEvent as WsEvent, WebsocketFixture};
 use crate::{
     invalid, Action, Capability, Case, CaseError, Event, EventKind, Evidence, Expectation, Fixture,
@@ -632,20 +633,10 @@ fn exercise(
         _ => return Err(Failure::harness("hold fixture is not HTTP")),
     };
     let mut http_closed = false;
-    let mut stream_first = None;
-    let mut mute_issued = false;
-    let mut mute_sent: Option<Instant> = None;
-    let mut status_after_mute = false;
-    let mut recovery_issued = false;
-    let mut recovery_sent: Option<Instant> = None;
-    let mut status_after_recovery = false;
+    let mut stream_schedule = case.stream_probe.as_ref().map(StreamSchedule::new);
     let mut status_before: Option<Instant> = None;
     let mut status_issued = false;
     let mut status_verified = false;
-    let mut replies_paused: Option<Instant> = None;
-    let mut replies_resumed: Option<Instant> = None;
-    let mut remote_absent = false;
-    let mut remote_returned = false;
     loop {
         if Instant::now() >= end {
             return Err(Failure {
@@ -716,7 +707,7 @@ fn exercise(
                 )
                 .map_err(|e| Failure::harness(e.to_string()))?;
         }
-        if let Some(stream) = &case.stream_probe {
+        if let (Some(stream), Some(schedule)) = (&case.stream_probe, &mut stream_schedule) {
             let udp = resources
                 .udp
                 .as_ref()
@@ -726,9 +717,9 @@ fn exercise(
                     "UDP stream peer exited before observation completed",
                 ));
             }
-            if stream_first.is_none() && udp.received_count() > 0 {
+            if schedule.first().is_none() && udp.received_count() > 0 {
                 let first = Instant::now();
-                stream_first = Some(first);
+                schedule.observe_first(first);
                 journal
                     .record(
                         "udp",
@@ -737,7 +728,7 @@ fn exercise(
                     )
                     .map_err(|e| Failure::harness(e.to_string()))?;
             }
-            if stream_first.is_none()
+            if schedule.first().is_none()
                 && stimulus_at.is_some_and(|sent| {
                     Instant::now().duration_since(sent)
                         >= Duration::from_millis(stream.connect_budget_ms)
@@ -748,101 +739,61 @@ fn exercise(
                     reason: "no client UDP packet within connect budget".into(),
                 });
             }
-            if let Some(first) = stream_first {
-                if capture_started
-                    && !recording_started
-                    && Instant::now().duration_since(first)
-                        >= Duration::from_millis(stream.warmup_ms)
-                {
-                    audio
-                        .begin_recording()
-                        .map_err(|e| Failure::harness(e.to_string()))?;
-                    recording_started = true;
-                    journal
-                        .record(
-                            audio_id,
-                            "steady_capture_issued",
-                            &json!({"after_first_ms": first.elapsed().as_millis()}),
-                        )
-                        .map_err(|e| Failure::harness(e.to_string()))?;
-                }
-                if !mute_issued
-                    && Instant::now().duration_since(first)
-                        >= Duration::from_millis(stream.baseline_ms)
-                {
-                    ws.send(&stream.mute_message)
-                        .map_err(|e| Failure::harness(format!("send mute command: {e}")))?;
-                    mute_issued = true;
-                    journal
-                        .record(ws_id, "mute_issued", &json!({"id": stream.mute_message}))
-                        .map_err(|e| Failure::harness(e.to_string()))?;
-                }
-                if let Some(recovery) = &stream.recovery {
-                    if !recovery_issued
-                        && status_after_mute
-                        && mute_sent.is_some_and(|sent| {
-                            sent.elapsed()
-                                >= Duration::from_millis(stream.settle_ms + stream.muted_ms)
-                        })
-                    {
+            while let Some(action) = schedule
+                .next_action(Instant::now(), capture_started, recording_started)
+                .map_err(|reason| Failure {
+                    code: ResultCode::BehaviorMismatch,
+                    reason: reason.into(),
+                })?
+            {
+                let at = match action {
+                    StreamAction::BeginCapture => {
+                        audio
+                            .begin_recording()
+                            .map_err(|e| Failure::harness(e.to_string()))?;
+                        recording_started = true;
+                        journal.record(audio_id, "steady_capture_issued", &json!({
+                            "after_first_ms": schedule.first().unwrap().elapsed().as_millis()
+                        })).map_err(|e| Failure::harness(e.to_string()))?;
+                        Instant::now()
+                    }
+                    StreamAction::Mute => {
+                        ws.send(&stream.mute_message)
+                            .map_err(|e| Failure::harness(format!("send mute command: {e}")))?;
+                        journal
+                            .record(ws_id, "mute_issued", &json!({"id": stream.mute_message}))
+                            .map_err(|e| Failure::harness(e.to_string()))?;
+                        Instant::now()
+                    }
+                    StreamAction::Recover => {
+                        let recovery = stream
+                            .recovery
+                            .as_ref()
+                            .expect("recovery action requires configuration");
                         ws.send(&recovery.message)
                             .map_err(|e| Failure::harness(format!("send unmute command: {e}")))?;
-                        recovery_issued = true;
                         journal
                             .record(ws_id, "recovery_issued", &json!({"id": recovery.message}))
                             .map_err(|e| Failure::harness(e.to_string()))?;
+                        Instant::now()
                     }
-                }
-                if let Some(interruption) = &stream.interruption {
-                    if replies_paused.is_none()
-                        && status_after_mute
-                        && mute_sent.is_some_and(|sent| {
-                            sent.elapsed()
-                                >= Duration::from_millis(stream.settle_ms + stream.muted_ms)
-                        })
-                    {
+                    StreamAction::Pause | StreamAction::Resume => {
+                        let enabled = action == StreamAction::Resume;
                         let at = udp
-                            .set_replies(false, Duration::from_secs(1))
-                            .map_err(|e| Failure::harness(format!("pause UDP replies: {e}")))?;
-                        replies_paused = Some(at);
-                        journal
-                            .record(
-                                "udp",
-                                "replies_paused",
-                                &json!({
-                                    "source_monotonic_ns": at.duration_since(origin).as_nanos()
-                                }),
-                            )
+                            .set_replies(enabled, Duration::from_secs(1))
+                            .map_err(|e| {
+                                Failure::harness(format!(
+                                    "{} UDP replies: {e}",
+                                    if enabled { "resume" } else { "pause" }
+                                ))
+                            })?;
+                        journal.record("udp", if enabled { "replies_resumed" } else { "replies_paused" },
+                            &json!({"source_monotonic_ns": at.duration_since(origin).as_nanos()}))
                             .map_err(|e| Failure::harness(e.to_string()))?;
+                        at
                     }
-                    if let Some(paused) = replies_paused.filter(|_| replies_resumed.is_none()) {
-                        if paused.elapsed() > Duration::from_millis(interruption.max_pause_ms) {
-                            return Err(Failure {
-                                code: ResultCode::BehaviorMismatch,
-                                reason: "remote player did not disappear within the UDP pause"
-                                    .into(),
-                            });
-                        }
-                        if remote_absent
-                            && paused.elapsed() >= Duration::from_millis(interruption.min_pause_ms)
-                        {
-                            let at =
-                                udp.set_replies(true, Duration::from_secs(1)).map_err(|e| {
-                                    Failure::harness(format!("resume UDP replies: {e}"))
-                                })?;
-                            replies_resumed = Some(at);
-                            journal
-                                .record(
-                                    "udp",
-                                    "replies_resumed",
-                                    &json!({
-                                        "source_monotonic_ns": at.duration_since(origin).as_nanos()
-                                    }),
-                                )
-                                .map_err(|e| Failure::harness(e.to_string()))?;
-                        }
-                    }
-                }
+                };
+                schedule.issued(action, at);
             }
         }
         if let Some(status) = &case.status_probe {
@@ -988,28 +939,12 @@ fn exercise(
                     }
                     stimulus_at = Some(at);
                 }
-                if case.stream_probe.as_ref().is_some_and(|stream| {
-                    event.kind == EventKind::WebsocketMessageSent
-                        && event.correlation_id.as_deref() == Some(stream.mute_message.as_str())
-                }) {
-                    if !mute_issued || stream_first.is_none_or(|first| at < first) {
-                        return Err(Failure::harness("mute sent before streaming"));
+                if event.kind == EventKind::WebsocketMessageSent {
+                    if let (Some(schedule), Some(id)) =
+                        (&mut stream_schedule, event.correlation_id.as_deref())
+                    {
+                        schedule.observe_send(id, at).map_err(Failure::harness)?;
                     }
-                    mute_sent = Some(at);
-                }
-                if case
-                    .stream_probe
-                    .as_ref()
-                    .and_then(|stream| stream.recovery.as_ref())
-                    .is_some_and(|recovery| {
-                        event.kind == EventKind::WebsocketMessageSent
-                            && event.correlation_id.as_deref() == Some(recovery.message.as_str())
-                    })
-                {
-                    if !recovery_issued || mute_sent.is_none_or(|mute| at < mute) {
-                        return Err(Failure::harness("unmute sent before mute"));
-                    }
-                    recovery_sent = Some(at);
                 }
                 if matches!(&case.schedule.release, Release::ObservedEvent { event: trigger, .. } if trigger == &event)
                 {
@@ -1064,74 +999,12 @@ fn exercise(
                             .map_err(|e| Failure::harness(e.to_string()))?;
                     }
                 }
-                if let Some(stream) = &case.stream_probe {
-                    if !status_after_mute
-                        && mute_sent.is_some_and(|sent| at >= sent)
-                        && client_stream::is_post_mute_status(
-                            &message,
-                            stream.remote_id,
-                            stream.mute_channel,
-                        )
-                    {
-                        status_after_mute = true;
+                if let Some(schedule) = &mut stream_schedule {
+                    for kind in schedule.observe_status(&message, at) {
                         journal
                             .record(
                                 ws_id,
-                                "mute_status",
-                                &json!({
-                                    "source_monotonic_ns": at.duration_since(origin).as_nanos()
-                                }),
-                            )
-                            .map_err(|e| Failure::harness(e.to_string()))?;
-                    }
-                    if !status_after_recovery
-                        && recovery_sent.is_some_and(|sent| at >= sent)
-                        && client_stream::is_recovered_status(&message, stream.remote_id)
-                    {
-                        status_after_recovery = true;
-                        journal
-                            .record(
-                                ws_id,
-                                "recovery_status",
-                                &json!({
-                                    "source_monotonic_ns": at.duration_since(origin).as_nanos()
-                                }),
-                            )
-                            .map_err(|e| Failure::harness(e.to_string()))?;
-                    }
-                    if !remote_absent
-                        && replies_paused.is_some_and(|paused| at >= paused)
-                        && replies_resumed.is_none()
-                        && client_stream::is_remote_absent_status(
-                            &message,
-                            stream.remote_id,
-                            stream.mute_channel,
-                        )
-                    {
-                        remote_absent = true;
-                        journal
-                            .record(
-                                ws_id,
-                                "remote_absent",
-                                &json!({
-                                    "source_monotonic_ns": at.duration_since(origin).as_nanos()
-                                }),
-                            )
-                            .map_err(|e| Failure::harness(e.to_string()))?;
-                    }
-                    if !remote_returned
-                        && replies_resumed.is_some_and(|resumed| at >= resumed)
-                        && client_stream::is_post_mute_status(
-                            &message,
-                            stream.remote_id,
-                            stream.mute_channel,
-                        )
-                    {
-                        remote_returned = true;
-                        journal
-                            .record(
-                                ws_id,
-                                "remote_returned",
+                                kind,
                                 &json!({
                                     "source_monotonic_ns": at.duration_since(origin).as_nanos()
                                 }),
@@ -1208,34 +1081,20 @@ fn exercise(
             && case.expectations.iter().all(|e| match e {
                 Expectation::EventOccurs { event, .. } => observed.contains(event),
             })
-            && case.stream_probe.as_ref().is_none_or(|stream| {
-                status_after_mute
-                    && mute_sent.is_some_and(|sent| {
-                        Instant::now().duration_since(sent)
-                            >= Duration::from_millis(stream.settle_ms + stream.muted_ms)
-                    })
-                    && stream.recovery.as_ref().is_none_or(|recovery| {
-                        status_after_recovery
-                            && recovery_sent.is_some_and(|sent| {
-                                sent.elapsed()
-                                    >= Duration::from_millis(
-                                        recovery.settle_ms + recovery.active_ms,
-                                    )
-                            })
-                    })
-                    && stream.interruption.as_ref().is_none_or(|interruption| {
-                        remote_absent
-                            && remote_returned
-                            && replies_resumed.is_some_and(|resumed| {
-                                resumed.elapsed() >= Duration::from_millis(interruption.resumed_ms)
-                            })
-                    })
-            })
+            && stream_schedule
+                .as_ref()
+                .is_none_or(|schedule| schedule.complete(Instant::now()))
         {
             if let Some(stream) = &case.stream_probe {
-                let first = stream_first
+                let schedule = stream_schedule
+                    .as_ref()
+                    .ok_or_else(|| Failure::harness("missing stream schedule"))?;
+                let first = schedule
+                    .first()
                     .ok_or_else(|| Failure::harness("missing first UDP observation"))?;
-                let mute = mute_sent.ok_or_else(|| Failure::harness("missing mute send"))?;
+                let mute = schedule
+                    .mute_sent()
+                    .ok_or_else(|| Failure::harness("missing mute send"))?;
                 let connect =
                     stimulus_at.ok_or_else(|| Failure::harness("missing connect send"))?;
                 let playback =
@@ -1295,7 +1154,9 @@ fn exercise(
                         client_stream::verify_recovery(
                             &report,
                             stream,
-                            recovery_sent.ok_or_else(|| Failure::harness("missing unmute send"))?,
+                            schedule
+                                .recovery_sent()
+                                .ok_or_else(|| Failure::harness("missing unmute send"))?,
                         )
                         .map_err(|reason| Failure {
                             code: ResultCode::BehaviorMismatch,
@@ -1309,8 +1170,13 @@ fn exercise(
                         client_stream::verify_interruption(
                             &report,
                             stream,
-                            replies_paused.ok_or_else(|| Failure::harness("missing UDP pause"))?,
-                            replies_resumed
+                            schedule
+                                .interruption_times()
+                                .0
+                                .ok_or_else(|| Failure::harness("missing UDP pause"))?,
+                            schedule
+                                .interruption_times()
+                                .1
                                 .ok_or_else(|| Failure::harness("missing UDP resume"))?,
                         )
                         .map_err(|reason| Failure {
@@ -1326,7 +1192,8 @@ fn exercise(
                     code: ResultCode::BehaviorMismatch,
                     reason,
                 })?;
-                journal.record("runner", "stream_verified", &json!({"udp": summary, "recovery": recovery_summary, "interruption": interruption_summary, "remote_absent": remote_absent, "remote_returned": remote_returned, "connect_ms": first_packet.at.duration_since(connect).as_millis(), "playback_ready_ms": playback.duration_since(connect).as_millis(), "status_after_mute": true, "status_after_recovery": status_after_recovery}))
+                let (remote_absent, remote_returned) = schedule.remote_observations();
+                journal.record("runner", "stream_verified", &json!({"udp": summary, "recovery": recovery_summary, "interruption": interruption_summary, "remote_absent": remote_absent, "remote_returned": remote_returned, "connect_ms": first_packet.at.duration_since(connect).as_millis(), "playback_ready_ms": playback.duration_since(connect).as_millis(), "status_after_mute": true, "status_after_recovery": schedule.recovery_observed()}))
                     .map_err(|e| Failure::harness(e.to_string()))?;
             }
             return Ok(());

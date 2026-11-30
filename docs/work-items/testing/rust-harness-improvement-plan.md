@@ -217,6 +217,48 @@ claim broad command or fault coverage merely because a fixture can send bytes.
 **Purpose:** reduce discovery-mode coupling only where the new cases show it
 is real, while keeping the runner simple.
 
+**Status: complete for the demonstrated cases.** The client worker retains one
+shared fixture/client acquisition and teardown path. A typed streaming
+schedule owns baseline, mute, unmute and interruption progress, while the
+worker carries out its explicit actions; the existing stream module remains
+the descriptor and signal-oracle owner. Case-specific imported-evidence checks
+now live outside the Docker supervisor. No general plugin or hypothetical
+scenario framework was added. Metronome and HTTP hold handling remain narrow,
+explicit paths rather than being generalized without another case.
+
+Unit tests exercise recovery and interruption scheduling, including
+command/status ordering, windows, pause bounds and timeouts, without Docker
+or ALSA. One replays the relevant timestamps and status fields projected from
+the Step 2 interruption transcript. Existing oracle and failure-path tests
+remain in place.
+Refactoring also exposed a validation bug: interruption bounds and mutual
+exclusion were checked only inside the recovery branch. Standalone
+interruptions now validate their bounds and recovery/interruption combinations
+are rejected, with negative tests. Invalid descriptors are rejected before
+allocation; existing outcome and cleanup classifications otherwise remain
+unchanged.
+
+Source event times, worker processing/record-start times, and the supervisor
+journal's independent clock are distinguished in the
+[current-state specification](../../architecture/client-regression-runner.md#experimental-real-client-streaming-cases).
+An exact controller queue-receipt time and persistence-completion time are not
+currently recorded; the HTTP hold scheduler samples processing time. This
+limitation is not hidden by treating journal time as source time.
+
+The original stream and all four added cases passed on `genie1` using runner
+SHA-256 `f729d29323d006a773d1ad64f744bee92ce03ffa35c571873a6487d350816d38`
+and the Step 2 client, manifest and image identities. Independent verification
+checked the same declared predicates and referenced wire, PCM, UDP, status,
+identity and transcript hashes. All cleanup was verified, inspected Loopback
+PCMs were closed, the timer was restored, and no owned container or active
+intent remained. The 107 runner and 25 peer tests passed. Evidence is retained
+in the session workspace at `files/client-step3/evidence.tar` (SHA-256
+`197ee05c844d8d4bd547bf77f7d70702f9748632ef2e01f13315ad24f7088ca6`);
+the verifier and summaries are in `files/client-step2/verify_final.py` and
+`files/client-step3/verification.json`. This single reference pass does not
+establish repeatability, dedicated-Pi behavior, live service interoperability
+or longevity.
+
 Review the cases from Step 2 and separate, as justified:
 
 - descriptor parsing and capability validation;

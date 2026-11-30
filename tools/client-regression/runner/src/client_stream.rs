@@ -215,21 +215,21 @@ impl StreamProbe {
             {
                 return Err(invalid("invalid stream unmute recovery"));
             }
-            if let Some(interruption) = &self.interruption {
-                if self.recovery.is_some()
-                    || interruption.min_pause_ms < 1500
-                    || interruption.max_pause_ms <= interruption.min_pause_ms
-                    || interruption.resumed_ms < 1000
-                    || self
-                        .baseline_ms
-                        .checked_add(self.settle_ms)
-                        .and_then(|v| v.checked_add(self.muted_ms))
-                        .and_then(|v| v.checked_add(interruption.max_pause_ms))
-                        .and_then(|v| v.checked_add(interruption.resumed_ms))
-                        .is_none_or(|v| v >= case.deadlines_ms.observation)
-                {
-                    return Err(invalid("invalid stream interruption"));
-                }
+        }
+        if let Some(interruption) = &self.interruption {
+            if self.recovery.is_some()
+                || interruption.min_pause_ms < 1500
+                || interruption.max_pause_ms <= interruption.min_pause_ms
+                || interruption.resumed_ms < 1000
+                || self
+                    .baseline_ms
+                    .checked_add(self.settle_ms)
+                    .and_then(|v| v.checked_add(self.muted_ms))
+                    .and_then(|v| v.checked_add(interruption.max_pause_ms))
+                    .and_then(|v| v.checked_add(interruption.resumed_ms))
+                    .is_none_or(|v| v >= case.deadlines_ms.observation)
+            {
+                return Err(invalid("invalid stream interruption"));
             }
         }
         let audio_ok = case.fixtures.iter().any(|fixture| {
@@ -720,6 +720,29 @@ mod tests {
         assert!(Case::from_json(&serde_json::to_vec(&value).unwrap()).is_err());
         value["actors"][0]["client"]["no_loopback"] = json!(true);
         value["stream_probe"]["criteria"] = json!({"min_silent_percent": 101});
+        assert!(Case::from_json(&serde_json::to_vec(&value).unwrap()).is_err());
+    }
+
+    #[test]
+    fn interruption_requires_valid_bounded_exclusive_configuration() {
+        let input = include_bytes!("../examples/client-stream-interruption.json");
+        let mut value: Value = serde_json::from_slice(input).unwrap();
+        assert!(Case::from_json(input).is_ok());
+        value["stream_probe"]["interruption"]["min_pause_ms"] = json!(0);
+        assert!(Case::from_json(&serde_json::to_vec(&value).unwrap()).is_err());
+        value = serde_json::from_slice(input).unwrap();
+        value["stream_probe"]["interruption"]["max_pause_ms"] = json!(1500);
+        assert!(Case::from_json(&serde_json::to_vec(&value).unwrap()).is_err());
+        value = serde_json::from_slice(input).unwrap();
+        value["stream_probe"]["interruption"]["resumed_ms"] = json!(999);
+        assert!(Case::from_json(&serde_json::to_vec(&value).unwrap()).is_err());
+        value = serde_json::from_slice(input).unwrap();
+        value["stream_probe"]["interruption"]["max_pause_ms"] = json!(20_000);
+        assert!(Case::from_json(&serde_json::to_vec(&value).unwrap()).is_err());
+        value = serde_json::from_slice(include_bytes!("../examples/client-stream-unmute.json"))
+            .unwrap();
+        value["stream_probe"]["interruption"] =
+            json!({"min_pause_ms": 1500, "max_pause_ms": 6000, "resumed_ms": 1000});
         assert!(Case::from_json(&serde_json::to_vec(&value).unwrap()).is_err());
     }
 

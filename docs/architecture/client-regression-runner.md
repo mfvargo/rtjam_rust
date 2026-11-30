@@ -125,6 +125,13 @@ Docker lifecycle, identity checks and terminal journal;
 [worker.rs](../../tools/client-regression/runner/src/worker.rs) runs the fixture
 and dispatches the experimental [client worker](../../tools/client-regression/runner/src/client_worker.rs)
 inside the container.
+[stream_schedule.rs](../../tools/client-regression/runner/src/stream_schedule.rs)
+owns the streaming case's time-driven actions and status transitions; the
+client worker executes those actions and owns fixture and process lifecycle.
+[client_stream.rs](../../tools/client-regression/runner/src/client_stream.rs)
+owns the stream descriptor and signal oracles, and
+[client_evidence.rs](../../tools/client-regression/runner/src/client_evidence.rs)
+owns case-specific pass-evidence checks invoked by the supervisor.
 The [CLI tests](../../tools/client-regression/runner/tests/cli.rs) verify that
 validation does not claim case execution and that unsupported execution and
 missing-file inputs fail.
@@ -366,7 +373,9 @@ Optional `criteria` declares packet rate, sequence-break tolerance, activity,
 silence, opposition, polarity, RMS and playback thresholds. Omitted criteria
 retain the original defaults in
 [client_stream.rs](../../tools/client-regression/runner/src/client_stream.rs);
-the new examples explicitly state them.
+the new examples explicitly state them. Recovery and interruption are mutually
+exclusive; interruption pause and resumed-window bounds are validated before
+execution.
 Unit negative controls reject silence, wrong marker timing, channel
 corruption/swap and mute leak. These are first-slice criteria, not a calibrated
 release-gate tolerance or a long-duration continuity guarantee.
@@ -396,12 +405,20 @@ The additional experimental descriptors are:
   the literal unmute command, then requires the changed status after the send.
   It does not assert audible metronome output.
 
-The worker records source timestamps for these observations; event journal
-timestamps represent controller receipt/persistence, not the source time.
-Passing worker imports require the case-specific ordered status, recovery or
-interruption evidence as well as the existing transcript and blob checks.
-This remains a small set of explicit scenario paths, not a generic JSON
-scenario interpreter.
+When present, `source_monotonic_ns` is measured by the producing fixture or
+peer relative to the worker's start and is used for source-order and signal
+window assertions. `first_packet_observed` instead records when the worker
+noticed the UDP count, not the first datagram's source time. The HTTP hold
+scheduler samples controller processing time when it observes an event; this
+is not separately retained as an exact queue-receipt timestamp.
+`worker_monotonic_ns` is sampled at the beginning of transcript recording,
+after any preceding processing or blob write and before serialization and
+sync; it is not source or durable-persistence completion time. The
+supervisor journal has its own monotonic origin, so its values must not be
+compared directly to worker timestamps. Passing worker imports require the
+case-specific ordered status, recovery or interruption evidence as well as the
+existing transcript and blob checks. This remains a small set of explicit
+scenario paths, not a generic JSON scenario interpreter.
 
 One final `genie1` reference run of each new case and the original stream case
 passed with verified cleanup using runner SHA-256
@@ -417,6 +434,14 @@ and relevant status fields passed. The host timer was restored, the inspected
 Loopback PCMs were closed, and no owned container or active intent remained.
 These single shared-host runs do not establish stability, dedicated-Pi behavior,
 live service interoperability or release readiness.
+
+After the scheduling refactor, runner SHA-256
+`f729d29323d006a773d1ad64f744bee92ce03ffa35c571873a6487d350816d38`
+passed all five cases again with the same client, manifest and image identities.
+Independent checks verified the same declared signal, wire and status
+predicates and evidence hashes; cleanup was verified. The runner suite passed
+107 tests and the peer suite passed 25. This is a parity observation, not a
+stability or platform qualification.
 
 The Docker `run` path supports that same fixture-only vocabulary. It verifies
 the manifest digest and role, the selected artifact digest, and the local

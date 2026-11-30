@@ -129,6 +129,59 @@ Address the known control-flow risks in the client worker and supervisor:
 **Purpose:** use real requirements to reveal reusable seams before refactoring.
 Do not build a generic scenario framework first.
 
+**Status: complete for the adjusted breadth below.** Four additional
+JSON-defined cases and the original stream case passed against the unchanged
+real reference client on `genie1`; each has bounded deadlines and named
+evidence. The new cases define their own streaming tolerances where applicable.
+
+| Case | Reference observation | Does not establish |
+| --- | --- | --- |
+| [Right mute](../../../tools/client-regression/runner/examples/client-stream-right-mute.json) | Right UDP channel muted, left active; status agrees. | Other commands, service integration or long-run stability. |
+| [Mute/unmute](../../../tools/client-regression/runner/examples/client-stream-unmute.json) | Unmute status and both UDP channels recover after a settled window. | Reconnect or repeated control cycles. |
+| [Reply interruption](../../../tools/client-regression/runner/examples/client-stream-interruption.json) | No peer sends during a bounded pause; client sends continue; remote player disappears and returns. | Malformed/reordered packets, server behavior or long-run recovery. |
+| [Metronome status](../../../tools/client-regression/runner/examples/client-metronome-status.json) | Literal unmute command followed by the expected status change. | Audible metronome output or metronome timing. |
+
+These are a deliberately adjusted cross-section, not a claim that the list
+below is fully implemented. Refused/malformed registration or ping behavior
+is **blocked as a functional case**: existing held-response examples exercise
+a delay, not the expected behavior and independent criteria for those failure
+responses. A real-client clean-stop/failure lifecycle case is **blocked**:
+offline worker tests exercise teardown failures but the experimental case
+path does not yet expose a case-defined clean stop and bounded product failure
+assertion. Neither is counted as a passing case or inferred from fixture
+capability.
+
+The cases reveal two repeated patterns: acquisition/readiness and owned
+teardown around HTTP, WebSocket, audio and client resources; and a
+baseline-stimulus-postcondition sequence using source timestamps and retained
+wire/status evidence. The meaningful difference is that the interruption
+controls an independent UDP peer and must preserve client receives while
+replies are suppressed, whereas metronome status is a WebSocket-only effect
+without an audio-output oracle. Recovery adds a second command and measured
+post-settle signal window. These observations inform Step 3; they are not a
+mandate for a generic scenario framework.
+
+Runner self-tests reject wrong commands, corrupted signal/channel packets,
+wrong or missing status, reordered/missing case evidence, interrupted peer
+control, and cleanup/evidence corruption. The final suites passed 103 runner
+tests and 25 peer tests. One final run per case and the original stream used
+runner SHA-256
+`e436cd14908d049099ce6e1de3be5e72ae5115cbd2010efafaabd0a9fbecc75b`,
+client SHA-256
+`42881cee8e7f6ee8905cb1dff991c7aae62af6750622b882102446e3f3f14d7b`,
+manifest SHA-256
+`1f86dac708deb62264c04d327629a0efef00ae00100e448dbedbdc1bd44a0145`,
+and image ID
+`sha256:e287ae72e31e18929bcfebd6863b8073c3a3f451468ef51df1c5633ad1e088ed`.
+Independent checks verified identities, transcript and raw blob hashes,
+command wire, signal thresholds, status fields and pause ordering. Cleanup
+was verified; the timer was restored, inspected PCMs closed, and no owned
+container or active intent remained. Earlier and final attempts are retained
+in the session workspace at `files/client-step2/evidence.tar` (SHA-256
+`a18fbd7c15b953e07a48d86e50d8305565056081ea78b8db725509551fd4b9d0`);
+the independent verifier and compact results are alongside it. Single
+shared-host runs are not stability, Pi, live Nation2 or release-gate evidence.
+
 Add a deliberately small cross-section of cases, each externally described in
 JSON and each with one primary behavior:
 

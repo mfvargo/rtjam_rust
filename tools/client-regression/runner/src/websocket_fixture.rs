@@ -104,7 +104,10 @@ impl WebsocketFixture {
         let peer = WebSocketPeer::start_with_telemetry(
             *port,
             script,
-            case.stream_probe.as_ref().map(|stream| stream.room.clone()),
+            case.stream_probe
+                .as_ref()
+                .map(|stream| stream.room.clone())
+                .or_else(|| case.status_probe.as_ref().map(|status| status.room.clone())),
         )?;
         Ok(Self {
             peer,

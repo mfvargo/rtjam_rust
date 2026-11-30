@@ -8,12 +8,16 @@ use crate::http_fixture::{FixtureEvent as HttpEvent, HttpFixture};
 use crate::journal::{Cleanup, Outcome};
 use crate::schedule::{Decision, Scheduler};
 use crate::websocket_fixture::{FixtureEvent as WsEvent, WebsocketFixture};
-use crate::{Action, Case, Event, EventKind, Expectation, Fixture, Release, ResultCode};
+use crate::{
+    invalid, Action, Capability, Case, CaseError, Event, EventKind, Evidence, Expectation, Fixture,
+    Release, ResultCode, WebsocketDirection,
+};
 use alsa::{ctl::Ctl, Direction};
 use rtjam_regression_peer::udp_stream::{Config as UdpConfig, UdpStreamPeer};
 use rtjam_regression_peer::PeerExit;
-use serde_json::json;
-use std::collections::HashMap;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -24,6 +28,80 @@ use std::time::{Duration, Instant};
 #[cfg(test)]
 #[path = "client_worker_orchestration_tests.rs"]
 mod orchestration_tests;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StatusProbe {
+    pub room: String,
+    pub message: String,
+    pub initial_mute: bool,
+    pub expected_mute: bool,
+}
+
+impl StatusProbe {
+    pub fn validate(
+        &self,
+        case: &Case,
+        capabilities: &HashSet<Capability>,
+        evidence: &HashSet<Evidence>,
+    ) -> Result<(), CaseError> {
+        crate::validate_id("status room", &self.room)?;
+        crate::validate_id("status command", &self.message)?;
+        if self.initial_mute == self.expected_mute
+            || case.stream_probe.is_some()
+            || !matches!(case.schedule.release, Release::Elapsed { .. })
+            || !capabilities.contains(&Capability::WebsocketPeerV1)
+            || !evidence.contains(&Evidence::Websocket)
+        {
+            return Err(invalid("invalid metronome status probe"));
+        }
+        let command = case.fixtures.iter().find_map(|fixture| match fixture {
+            Fixture::Websocket {
+                messages,
+                send_after_http_hold: Some(id),
+                ..
+            } if id == &self.message => messages.iter().find(|message| {
+                message.id == self.message && message.direction == WebsocketDirection::Sent
+            }),
+            _ => None,
+        });
+        let envelope: Value = serde_json::from_str(
+            &command
+                .ok_or_else(|| invalid("status probe requires its scheduled command"))?
+                .payload,
+        )
+        .map_err(|_| invalid("invalid status command envelope"))?;
+        let command: Value = serde_json::from_str(
+            envelope["message"]
+                .as_str()
+                .ok_or_else(|| invalid("status command requires nested JSON"))?,
+        )
+        .map_err(|_| invalid("invalid nested status command"))?;
+        let room_matches = case.fixtures.iter().any(|fixture| match fixture {
+            Fixture::Http { response, .. } => serde_json::from_str::<Value>(&response.body)
+                .is_ok_and(|value| value["jamUnit"]["token"] == self.room),
+            _ => false,
+        });
+        if envelope["context"] != "user"
+            || command["param"] != 42
+            || command["iValue1"] != u8::from(self.expected_mute)
+            || !room_matches
+        {
+            return Err(invalid(
+                "status probe requires the declared metronome command and room",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn matches(&self, message: &Value, expected: bool) -> bool {
+        message["speaker"] == "UnitChatRobot" && message["levelEvent"]["metronomeMute"] == expected
+    }
+
+    fn matches_after_command(&self, message: &Value, sent: Option<Instant>, at: Instant) -> bool {
+        sent.is_some_and(|sent| at >= sent) && self.matches(message, self.expected_mute)
+    }
+}
 
 struct Failure {
     code: ResultCode,
@@ -556,8 +634,18 @@ fn exercise(
     let mut http_closed = false;
     let mut stream_first = None;
     let mut mute_issued = false;
-    let mut mute_sent = None;
+    let mut mute_sent: Option<Instant> = None;
     let mut status_after_mute = false;
+    let mut recovery_issued = false;
+    let mut recovery_sent: Option<Instant> = None;
+    let mut status_after_recovery = false;
+    let mut status_before: Option<Instant> = None;
+    let mut status_issued = false;
+    let mut status_verified = false;
+    let mut replies_paused: Option<Instant> = None;
+    let mut replies_resumed: Option<Instant> = None;
+    let mut remote_absent = false;
+    let mut remote_returned = false;
     loop {
         if Instant::now() >= end {
             return Err(Failure {
@@ -689,6 +777,86 @@ fn exercise(
                         .record(ws_id, "mute_issued", &json!({"id": stream.mute_message}))
                         .map_err(|e| Failure::harness(e.to_string()))?;
                 }
+                if let Some(recovery) = &stream.recovery {
+                    if !recovery_issued
+                        && status_after_mute
+                        && mute_sent.is_some_and(|sent| {
+                            sent.elapsed()
+                                >= Duration::from_millis(stream.settle_ms + stream.muted_ms)
+                        })
+                    {
+                        ws.send(&recovery.message)
+                            .map_err(|e| Failure::harness(format!("send unmute command: {e}")))?;
+                        recovery_issued = true;
+                        journal
+                            .record(ws_id, "recovery_issued", &json!({"id": recovery.message}))
+                            .map_err(|e| Failure::harness(e.to_string()))?;
+                    }
+                }
+                if let Some(interruption) = &stream.interruption {
+                    if replies_paused.is_none()
+                        && status_after_mute
+                        && mute_sent.is_some_and(|sent| {
+                            sent.elapsed()
+                                >= Duration::from_millis(stream.settle_ms + stream.muted_ms)
+                        })
+                    {
+                        let at = udp
+                            .set_replies(false, Duration::from_secs(1))
+                            .map_err(|e| Failure::harness(format!("pause UDP replies: {e}")))?;
+                        replies_paused = Some(at);
+                        journal
+                            .record(
+                                "udp",
+                                "replies_paused",
+                                &json!({
+                                    "source_monotonic_ns": at.duration_since(origin).as_nanos()
+                                }),
+                            )
+                            .map_err(|e| Failure::harness(e.to_string()))?;
+                    }
+                    if let Some(paused) = replies_paused.filter(|_| replies_resumed.is_none()) {
+                        if paused.elapsed() > Duration::from_millis(interruption.max_pause_ms) {
+                            return Err(Failure {
+                                code: ResultCode::BehaviorMismatch,
+                                reason: "remote player did not disappear within the UDP pause"
+                                    .into(),
+                            });
+                        }
+                        if remote_absent
+                            && paused.elapsed() >= Duration::from_millis(interruption.min_pause_ms)
+                        {
+                            let at =
+                                udp.set_replies(true, Duration::from_secs(1)).map_err(|e| {
+                                    Failure::harness(format!("resume UDP replies: {e}"))
+                                })?;
+                            replies_resumed = Some(at);
+                            journal
+                                .record(
+                                    "udp",
+                                    "replies_resumed",
+                                    &json!({
+                                        "source_monotonic_ns": at.duration_since(origin).as_nanos()
+                                    }),
+                                )
+                                .map_err(|e| Failure::harness(e.to_string()))?;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(status) = &case.status_probe {
+            if !status_issued && held_at.is_some() && status_before.is_some() {
+                ws.send(&status.message)
+                    .map_err(|e| Failure::harness(format!("send status command: {e}")))?;
+                status_issued = true;
+                journal
+                    .record(
+                        ws_id,
+                        "status_command_issued",
+                        &json!({"id": status.message}),
+                    )
+                    .map_err(|e| Failure::harness(e.to_string()))?;
             }
         }
         if !http_closed {
@@ -708,7 +876,7 @@ fn exercise(
                     if o.event.correlation_id.as_deref() == Some(request_id) {
                         if o.event.kind == EventKind::HttpResponseHeld {
                             held_at = Some(o.at);
-                            if let Some(id) = stimulus_id {
+                            if let Some(id) = stimulus_id.filter(|_| case.status_probe.is_none()) {
                                 ws.send(id).map_err(|e| {
                                     Failure::harness(format!("schedule WebSocket stimulus: {e}"))
                                 })?;
@@ -813,6 +981,11 @@ fn exercise(
                     if held_at.is_none_or(|held| at < held) {
                         return Err(Failure::harness("WebSocket stimulus sent before HTTP hold"));
                     }
+                    if case.status_probe.is_some()
+                        && (!status_issued || status_before.is_none_or(|before| at < before))
+                    {
+                        return Err(Failure::harness("status command sent before baseline"));
+                    }
                     stimulus_at = Some(at);
                 }
                 if case.stream_probe.as_ref().is_some_and(|stream| {
@@ -823,6 +996,20 @@ fn exercise(
                         return Err(Failure::harness("mute sent before streaming"));
                     }
                     mute_sent = Some(at);
+                }
+                if case
+                    .stream_probe
+                    .as_ref()
+                    .and_then(|stream| stream.recovery.as_ref())
+                    .is_some_and(|recovery| {
+                        event.kind == EventKind::WebsocketMessageSent
+                            && event.correlation_id.as_deref() == Some(recovery.message.as_str())
+                    })
+                {
+                    if !recovery_issued || mute_sent.is_none_or(|mute| at < mute) {
+                        return Err(Failure::harness("unmute sent before mute"));
+                    }
+                    recovery_sent = Some(at);
                 }
                 if matches!(&case.schedule.release, Release::ObservedEvent { event: trigger, .. } if trigger == &event)
                 {
@@ -855,11 +1042,101 @@ fn exercise(
                 .map_err(|e| Failure::harness(format!("parse telemetry message: {e}")))?;
                 journal.record(ws_id, "telemetry", &json!({"message": message, "source_monotonic_ns": at.duration_since(origin).as_nanos()}))
                     .map_err(|e| Failure::harness(e.to_string()))?;
+                if let Some(status) = &case.status_probe {
+                    if !status_issued && status.matches(&message, status.initial_mute) {
+                        status_before = Some(at);
+                    }
+                    if !status_verified && status.matches_after_command(&message, stimulus_at, at) {
+                        let before = status_before
+                            .ok_or_else(|| Failure::harness("missing baseline status"))?;
+                        let sent = stimulus_at
+                            .ok_or_else(|| Failure::harness("missing status command send"))?;
+                        status_verified = true;
+                        journal
+                            .record(ws_id, "status_verified", &json!({
+                                "field": "metronomeMute",
+                                "initial": status.initial_mute,
+                                "expected": status.expected_mute,
+                                "baseline_source_monotonic_ns": before.duration_since(origin).as_nanos(),
+                                "command_source_monotonic_ns": sent.duration_since(origin).as_nanos(),
+                                "status_source_monotonic_ns": at.duration_since(origin).as_nanos()
+                            }))
+                            .map_err(|e| Failure::harness(e.to_string()))?;
+                    }
+                }
                 if let Some(stream) = &case.stream_probe {
-                    if mute_sent.is_some_and(|sent| at >= sent)
-                        && client_stream::is_post_mute_status(&message, stream.remote_id)
+                    if !status_after_mute
+                        && mute_sent.is_some_and(|sent| at >= sent)
+                        && client_stream::is_post_mute_status(
+                            &message,
+                            stream.remote_id,
+                            stream.mute_channel,
+                        )
                     {
                         status_after_mute = true;
+                        journal
+                            .record(
+                                ws_id,
+                                "mute_status",
+                                &json!({
+                                    "source_monotonic_ns": at.duration_since(origin).as_nanos()
+                                }),
+                            )
+                            .map_err(|e| Failure::harness(e.to_string()))?;
+                    }
+                    if !status_after_recovery
+                        && recovery_sent.is_some_and(|sent| at >= sent)
+                        && client_stream::is_recovered_status(&message, stream.remote_id)
+                    {
+                        status_after_recovery = true;
+                        journal
+                            .record(
+                                ws_id,
+                                "recovery_status",
+                                &json!({
+                                    "source_monotonic_ns": at.duration_since(origin).as_nanos()
+                                }),
+                            )
+                            .map_err(|e| Failure::harness(e.to_string()))?;
+                    }
+                    if !remote_absent
+                        && replies_paused.is_some_and(|paused| at >= paused)
+                        && replies_resumed.is_none()
+                        && client_stream::is_remote_absent_status(
+                            &message,
+                            stream.remote_id,
+                            stream.mute_channel,
+                        )
+                    {
+                        remote_absent = true;
+                        journal
+                            .record(
+                                ws_id,
+                                "remote_absent",
+                                &json!({
+                                    "source_monotonic_ns": at.duration_since(origin).as_nanos()
+                                }),
+                            )
+                            .map_err(|e| Failure::harness(e.to_string()))?;
+                    }
+                    if !remote_returned
+                        && replies_resumed.is_some_and(|resumed| at >= resumed)
+                        && client_stream::is_post_mute_status(
+                            &message,
+                            stream.remote_id,
+                            stream.mute_channel,
+                        )
+                    {
+                        remote_returned = true;
+                        journal
+                            .record(
+                                ws_id,
+                                "remote_returned",
+                                &json!({
+                                    "source_monotonic_ns": at.duration_since(origin).as_nanos()
+                                }),
+                            )
+                            .map_err(|e| Failure::harness(e.to_string()))?;
                     }
                 }
             }
@@ -926,6 +1203,7 @@ fn exercise(
         }
         if released
             && captured
+            && (case.status_probe.is_none() || status_verified)
             && client_readiness.iter().all(|e| observed.contains(e))
             && case.expectations.iter().all(|e| match e {
                 Expectation::EventOccurs { event, .. } => observed.contains(event),
@@ -935,6 +1213,22 @@ fn exercise(
                     && mute_sent.is_some_and(|sent| {
                         Instant::now().duration_since(sent)
                             >= Duration::from_millis(stream.settle_ms + stream.muted_ms)
+                    })
+                    && stream.recovery.as_ref().is_none_or(|recovery| {
+                        status_after_recovery
+                            && recovery_sent.is_some_and(|sent| {
+                                sent.elapsed()
+                                    >= Duration::from_millis(
+                                        recovery.settle_ms + recovery.active_ms,
+                                    )
+                            })
+                    })
+                    && stream.interruption.as_ref().is_none_or(|interruption| {
+                        remote_absent
+                            && remote_returned
+                            && replies_resumed.is_some_and(|resumed| {
+                                resumed.elapsed() >= Duration::from_millis(interruption.resumed_ms)
+                            })
                     })
             })
         {
@@ -996,13 +1290,43 @@ fn exercise(
                             reason,
                         }
                     })?;
+                let recovery_summary = match &stream.recovery {
+                    Some(_) => Some(
+                        client_stream::verify_recovery(
+                            &report,
+                            stream,
+                            recovery_sent.ok_or_else(|| Failure::harness("missing unmute send"))?,
+                        )
+                        .map_err(|reason| Failure {
+                            code: ResultCode::BehaviorMismatch,
+                            reason,
+                        })?,
+                    ),
+                    None => None,
+                };
+                let interruption_summary = match &stream.interruption {
+                    Some(_) => Some(
+                        client_stream::verify_interruption(
+                            &report,
+                            stream,
+                            replies_paused.ok_or_else(|| Failure::harness("missing UDP pause"))?,
+                            replies_resumed
+                                .ok_or_else(|| Failure::harness("missing UDP resume"))?,
+                        )
+                        .map_err(|reason| Failure {
+                            code: ResultCode::BehaviorMismatch,
+                            reason,
+                        })?,
+                    ),
+                    None => None,
+                };
                 let pcm = std::fs::read(output.join("audio-capture.pcm"))
                     .map_err(|e| Failure::harness(format!("read steady PCM: {e}")))?;
-                client_stream::verify_pcm(&pcm).map_err(|reason| Failure {
+                client_stream::verify_pcm(&pcm, &stream.criteria).map_err(|reason| Failure {
                     code: ResultCode::BehaviorMismatch,
                     reason,
                 })?;
-                journal.record("runner", "stream_verified", &json!({"udp": summary, "connect_ms": first_packet.at.duration_since(connect).as_millis(), "playback_ready_ms": playback.duration_since(connect).as_millis(), "status_after_mute": true}))
+                journal.record("runner", "stream_verified", &json!({"udp": summary, "recovery": recovery_summary, "interruption": interruption_summary, "remote_absent": remote_absent, "remote_returned": remote_returned, "connect_ms": first_packet.at.duration_since(connect).as_millis(), "playback_ready_ms": playback.duration_since(connect).as_millis(), "status_after_mute": true, "status_after_recovery": status_after_recovery}))
                     .map_err(|e| Failure::harness(e.to_string()))?;
             }
             return Ok(());
@@ -1133,6 +1457,36 @@ mod tests {
             response("other", "ping", EventKind::HttpResponseReleased),
         ];
         assert_eq!(completed_http_responses(&events, "api"), 2);
+    }
+
+    #[test]
+    fn metronome_status_case_rejects_wrong_command_and_status() {
+        let input = include_bytes!("../examples/client-metronome-status.json");
+        let case = Case::from_json(input).unwrap();
+        assert!(case.client_probe_blockers().is_empty());
+        let probe = case.status_probe.as_ref().unwrap();
+        let mut status = json!({
+            "speaker": "UnitChatRobot",
+            "levelEvent": {"metronomeMute": true}
+        });
+        assert!(probe.matches(&status, probe.initial_mute));
+        assert!(!probe.matches(&status, probe.expected_mute));
+        status["levelEvent"]["metronomeMute"] = json!(false);
+        assert!(probe.matches(&status, probe.expected_mute));
+        let sent = Instant::now();
+        assert!(!probe.matches_after_command(&status, None, sent));
+        assert!(!probe.matches_after_command(&status, Some(sent), sent - Duration::from_millis(1)));
+        assert!(probe.matches_after_command(&status, Some(sent), sent));
+        status["speaker"] = json!("other");
+        assert!(!probe.matches(&status, probe.expected_mute));
+
+        let mut value: Value = serde_json::from_slice(input).unwrap();
+        value["fixtures"][1]["messages"][2]["payload"] =
+            json!(r#"{"context":"user","message":"{\"param\":41,\"iValue1\":0}"}"#);
+        assert!(Case::from_json(&serde_json::to_vec(&value).unwrap()).is_err());
+        value = serde_json::from_slice(input).unwrap();
+        value["status_probe"]["expected_mute"] = json!(true);
+        assert!(Case::from_json(&serde_json::to_vec(&value).unwrap()).is_err());
     }
 
     #[test]

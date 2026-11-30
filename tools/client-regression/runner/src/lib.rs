@@ -75,6 +75,8 @@ pub struct Case {
     deadlines_ms: Deadlines,
     #[serde(default)]
     stream_probe: Option<client_stream::StreamProbe>,
+    #[serde(default)]
+    status_probe: Option<client_worker::StatusProbe>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -438,7 +440,11 @@ impl Case {
             _ => None,
         });
         match &self.schedule.release {
-            Release::Elapsed { .. } if scheduled_ws.is_some() && self.stream_probe.is_none() => {
+            Release::Elapsed { .. }
+                if scheduled_ws.is_some()
+                    && self.stream_probe.is_none()
+                    && self.status_probe.is_none() =>
+            {
                 blockers
                     .push("client probe WebSocket stimulus requires an observed WebSocket release");
             }
@@ -497,10 +503,13 @@ impl Case {
                 Some(message.peer_actor.as_str()) != client_id
                     || (message.direction == WebsocketDirection::Sent
                         && Some(message.id.as_str()) != send_after_http_hold.as_deref()
-                        && self
-                            .stream_probe
-                            .as_ref()
-                            .is_none_or(|stream| message.id != stream.mute_message))
+                        && self.stream_probe.as_ref().is_none_or(|stream| {
+                            message.id != stream.mute_message
+                                && stream
+                                    .recovery
+                                    .as_ref()
+                                    .is_none_or(|recovery| message.id != recovery.message)
+                        }))
             }),
             _ => false,
         }) {
@@ -789,6 +798,9 @@ impl Case {
         }
         if let Some(stream) = &self.stream_probe {
             stream.validate(self, &capabilities, &evidence)?;
+        }
+        if let Some(status) = &self.status_probe {
+            status.validate(self, &capabilities, &evidence)?;
         }
         if !evidence.contains(&Evidence::Journal) || !evidence.contains(&Evidence::Http) {
             return Err(invalid("HTTP hold requires journal and http evidence"));

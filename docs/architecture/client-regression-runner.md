@@ -334,11 +334,11 @@ multi-actor event example. The example's separate peer and client connections
 therefore require additional integration. General UDP scripts remain future
 work; the single-client network namespace isolates its fixed port `9991`.
 
-### Experimental real-client streaming case
+### Experimental real-client streaming cases
 
-The optional `stream_probe` in the example is deliberately narrow: one client
+The optional `stream_probe` in the examples is deliberately narrow: one client
 with local monitoring disabled, a one-second cable-A capture, a post-registration
-HTTP hold, and literal WebSocket user messages for `RoomChange` (21) and left
+HTTP hold, and literal WebSocket user messages for `RoomChange` (21) and
 `MuteToRoom` (36). The room name and UDP port/IDs must agree with the
 registration response and commands. The UDP peer binds IPv4 loopback, accepts
 only `127.0.0.1:9991`, and sends one 128-frame stereo reply per received
@@ -352,17 +352,21 @@ The worker starts draining playback when the client opens it, waits for UDP
 traffic and the declared warmup, then records exactly 48,000 stereo S16LE
 frames. Both the first outgoing datagram and completion of the marked capture
 must fall within the declared connect budget. A literal mute is sent after the
-declared baseline; post-settle status must report connected, left muted and
-the injected remote player. The independent PCM check requires at least 90%
+declared baseline; post-send status must report connected, the selected channel
+muted and the injected remote player. Right mute also requires left unmuted.
+By default the independent PCM check requires at least 90%
 of frames in the expected ±8192 stereo range, both polarities, and the
 128-frame alternating marker in at least 90% of local 1,024-frame windows.
 Windows are re-aligned so one short discontinuity does not invalidate later
 audio. The UDP check uses separate baseline and post-mute windows: each needs
 at least 300 packets/s, no more than 5% sequence breaks, and an active right
-channel. Baseline left/right markers must be active and complementary; after
-mute at least 99% of left samples must be the encoded zero. The active-channel
-thresholds, polarity and minimum RMS are defined in
-[client_stream.rs](../../tools/client-regression/runner/src/client_stream.rs).
+unmuted channel. Baseline left/right markers must be active and complementary;
+after mute at least 99% of the selected channel must be the encoded zero.
+Optional `criteria` declares packet rate, sequence-break tolerance, activity,
+silence, opposition, polarity, RMS and playback thresholds. Omitted criteria
+retain the original defaults in
+[client_stream.rs](../../tools/client-regression/runner/src/client_stream.rs);
+the new examples explicitly state them.
 Unit negative controls reject silence, wrong marker timing, channel
 corruption/swap and mute leak. These are first-slice criteria, not a calibrated
 release-gate tolerance or a long-duration continuity guarantee.
@@ -373,6 +377,46 @@ existing journal. Normal `run` remains blocked for this capability. Two fresh
 reference runs on `genie1` passed with verified cleanup; the controller plan
 records their identities, metrics and evidence. This does not claim
 interoperability with a live Nation2 server or a full broadcast-server mock.
+
+The additional experimental descriptors are:
+
+- [Right mute](../../tools/client-regression/runner/examples/client-stream-right-mute.json):
+  verifies right-channel silence while left remains active.
+- [Mute/unmute](../../tools/client-regression/runner/examples/client-stream-unmute.json):
+  waits for the muted window and status, sends the declared unmute, then checks
+  post-send unmuted status and a settled active/complementary UDP window.
+- [Reply interruption](../../tools/client-regression/runner/examples/client-stream-interruption.json):
+  pauses replies through acknowledged peer-thread controls while retaining
+  client packets, observes remote-player disappearance, resumes replies and
+  observes its return. The case bounds the pause and requires no sends during
+  it plus packet rates during pause and recovery. This is not a reconnect or
+  malformed-packet test.
+- [Metronome status](../../tools/client-regression/runner/examples/client-metronome-status.json):
+  a separate `status_probe` requires a baseline `metronomeMute` status, sends
+  the literal unmute command, then requires the changed status after the send.
+  It does not assert audible metronome output.
+
+The worker records source timestamps for these observations; event journal
+timestamps represent controller receipt/persistence, not the source time.
+Passing worker imports require the case-specific ordered status, recovery or
+interruption evidence as well as the existing transcript and blob checks.
+This remains a small set of explicit scenario paths, not a generic JSON
+scenario interpreter.
+
+One final `genie1` reference run of each new case and the original stream case
+passed with verified cleanup using runner SHA-256
+`e436cd14908d049099ce6e1de3be5e72ae5115cbd2010efafaabd0a9fbecc75b`,
+client SHA-256
+`42881cee8e7f6ee8905cb1dff991c7aae62af6750622b882102446e3f3f14d7b`,
+manifest SHA-256
+`1f86dac708deb62264c04d327629a0efef00ae00100e448dbedbdc1bd44a0145`,
+and image ID
+`sha256:e287ae72e31e18929bcfebd6863b8073c3a3f451468ef51df1c5633ad1e088ed`.
+Independent checks of the retained transcript, blobs, wire, UDP windows, PCM
+and relevant status fields passed. The host timer was restored, the inspected
+Loopback PCMs were closed, and no owned container or active intent remained.
+These single shared-host runs do not establish stability, dedicated-Pi behavior,
+live service interoperability or release readiness.
 
 The Docker `run` path supports that same fixture-only vocabulary. It verifies
 the manifest digest and role, the selected artifact digest, and the local

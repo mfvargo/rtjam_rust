@@ -1633,6 +1633,75 @@ mod tests {
     }
 
     #[test]
+    fn client_case_evidence_rejects_missing_or_reordered_status_and_faults() {
+        let event = |event_type: &str, details: Value| WorkerEvent {
+            actor: "ws".into(),
+            event_type: event_type.into(),
+            details,
+            worker_monotonic_ns: 0,
+        };
+        let status =
+            Case::from_json(include_bytes!("../examples/client-metronome-status.json")).unwrap();
+        let mut events = vec![
+            event(
+                "telemetry",
+                json!({
+                    "source_monotonic_ns": 10,
+                    "message": {"speaker": "UnitChatRobot", "levelEvent": {"metronomeMute": true}}
+                }),
+            ),
+            event(
+                "fixture_event",
+                json!({
+                    "source_monotonic_ns": 20,
+                    "event": {"kind": "websocket_message_sent", "correlation_id": "metronome-unmute"}
+                }),
+            ),
+            event(
+                "telemetry",
+                json!({
+                    "source_monotonic_ns": 30,
+                    "message": {"speaker": "UnitChatRobot", "levelEvent": {"metronomeMute": false}}
+                }),
+            ),
+            event(
+                "status_verified",
+                json!({
+                    "baseline_source_monotonic_ns": 10,
+                    "command_source_monotonic_ns": 20,
+                    "status_source_monotonic_ns": 30
+                }),
+            ),
+        ];
+        assert!(validate_client_case_events(&status, &events).is_ok());
+        events[2].details["source_monotonic_ns"] = json!(15);
+        assert!(validate_client_case_events(&status, &events).is_err());
+        events[2].details["source_monotonic_ns"] = json!(30);
+        events.remove(0);
+        assert!(validate_client_case_events(&status, &events).is_err());
+
+        let interruption = Case::from_json(include_bytes!(
+            "../examples/client-stream-interruption.json"
+        ))
+        .unwrap();
+        let names = [
+            "mute_status",
+            "replies_paused",
+            "remote_absent",
+            "replies_resumed",
+            "remote_returned",
+            "stream_verified",
+        ];
+        let mut events: Vec<_> = names.iter().map(|name| event(name, json!({}))).collect();
+        assert!(validate_client_case_events(&interruption, &events).is_ok());
+        events.swap(2, 3);
+        assert!(validate_client_case_events(&interruption, &events).is_err());
+        events.swap(2, 3);
+        events.remove(1);
+        assert!(validate_client_case_events(&interruption, &events).is_err());
+    }
+
+    #[test]
     fn identity_stages_verified_artifact_as_executable() {
         let root = std::env::temp_dir().join(format!(
             "rtjam-identity-test-{}-{}",
@@ -2057,7 +2126,87 @@ fn validate_worker_evidence(
                     "passed stream worker lacks required UDP evidence",
                 ));
             }
+            validate_client_case_events(case, &events)?;
         }
     }
     Ok(events)
+}
+
+fn validate_client_case_events(case: &Case, events: &[WorkerEvent]) -> Result<(), Failure> {
+    let ordered = |kinds: &[&str]| {
+        let mut next = 0;
+        for event in events {
+            if next < kinds.len() && event.event_type == kinds[next] {
+                next += 1;
+            }
+        }
+        next == kinds.len()
+    };
+    if let Some(stream) = &case.stream_probe {
+        let required = if stream.recovery.is_some() {
+            &[
+                "mute_status",
+                "recovery_issued",
+                "recovery_status",
+                "stream_verified",
+            ][..]
+        } else if stream.interruption.is_some() {
+            &[
+                "mute_status",
+                "replies_paused",
+                "remote_absent",
+                "replies_resumed",
+                "remote_returned",
+                "stream_verified",
+            ][..]
+        } else {
+            &["mute_status", "stream_verified"][..]
+        };
+        if !ordered(required) {
+            return Err(Failure::harness(
+                "passed stream lacks ordered case evidence",
+            ));
+        }
+    }
+    if let Some(status) = &case.status_probe {
+        let verified = events
+            .iter()
+            .find(|event| event.event_type == "status_verified")
+            .ok_or_else(|| {
+                Failure::harness("passed client worker lacks required status evidence")
+            })?;
+        let details = &verified.details;
+        let baseline = details["baseline_source_monotonic_ns"].as_u64();
+        let sent = details["command_source_monotonic_ns"].as_u64();
+        let after = details["status_source_monotonic_ns"].as_u64();
+        let evidence = baseline
+            .zip(sent)
+            .zip(after)
+            .is_some_and(|((baseline, sent), after)| {
+                baseline <= sent
+                    && sent <= after
+                    && events.iter().any(|event| {
+                        event.event_type == "telemetry"
+                            && event.details["source_monotonic_ns"] == baseline
+                            && status.matches(&event.details["message"], status.initial_mute)
+                    })
+                    && events.iter().any(|event| {
+                        event.event_type == "fixture_event"
+                            && event.details["source_monotonic_ns"] == sent
+                            && event.details["event"]["kind"] == "websocket_message_sent"
+                            && event.details["event"]["correlation_id"] == status.message
+                    })
+                    && events.iter().any(|event| {
+                        event.event_type == "telemetry"
+                            && event.details["source_monotonic_ns"] == after
+                            && status.matches(&event.details["message"], status.expected_mute)
+                    })
+            });
+        if !evidence {
+            return Err(Failure::harness(
+                "passed client worker lacks ordered status observations",
+            ));
+        }
+    }
+    Ok(())
 }

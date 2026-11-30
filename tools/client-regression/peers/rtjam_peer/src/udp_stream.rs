@@ -42,14 +42,20 @@ pub struct Report {
     pub failure: Option<io::Error>,
 }
 
-struct Send {
-    to: SocketAddr,
-    raw: Vec<u8>,
+enum Command {
+    Send {
+        to: SocketAddr,
+        raw: Vec<u8>,
+    },
+    SetReplies {
+        enabled: bool,
+        acknowledged: mpsc::Sender<Instant>,
+    },
 }
 
 pub struct UdpStreamPeer {
     address: SocketAddr,
-    commands: mpsc::SyncSender<Send>,
+    commands: mpsc::SyncSender<Command>,
     received: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<Report>>,
@@ -108,8 +114,23 @@ impl UdpStreamPeer {
             return Err(io::Error::other("invalid UDP stream destination or packet"));
         }
         self.commands
-            .try_send(Send { to, raw })
+            .try_send(Command::Send { to, raw })
             .map_err(|error| io::Error::other(format!("UDP stream control unavailable: {error}")))
+    }
+
+    pub fn set_replies(&self, enabled: bool, timeout: Duration) -> io::Result<Instant> {
+        let (acknowledged, receiver) = mpsc::channel();
+        self.commands
+            .try_send(Command::SetReplies {
+                enabled,
+                acknowledged,
+            })
+            .map_err(|error| {
+                io::Error::other(format!("UDP stream control unavailable: {error}"))
+            })?;
+        receiver.recv_timeout(timeout).map_err(|error| {
+            io::Error::other(format!("UDP reply control not acknowledged: {error}"))
+        })
     }
 
     pub fn shutdown(mut self, timeout: Duration) -> io::Result<Report> {
@@ -151,7 +172,7 @@ fn is_loopback(address: SocketAddr) -> bool {
 fn serve(
     socket: UdpSocket,
     config: Config,
-    commands: mpsc::Receiver<Send>,
+    commands: mpsc::Receiver<Command>,
     received: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
 ) -> Report {
@@ -166,7 +187,7 @@ fn serve(
 fn run(
     socket: &UdpSocket,
     mut config: Config,
-    commands: mpsc::Receiver<Send>,
+    commands: mpsc::Receiver<Command>,
     received: &AtomicUsize,
     stop: &AtomicBool,
     records: &mut Vec<Record>,
@@ -176,6 +197,7 @@ fn run(
         .ok_or_else(|| io::Error::other("UDP stream deadline overflow"))?;
     let mut buffer = [0; 65536];
     let mut sequence = config.reply.as_ref().map(|reply| reply.first_sequence);
+    let mut replies_enabled = true;
     while !stop.load(Ordering::Acquire) {
         if Instant::now() >= end {
             return Err(io::Error::new(
@@ -184,7 +206,18 @@ fn run(
             ));
         }
         match commands.try_recv() {
-            Ok(send) => send_record(socket, records, config.max_records, send.to, send.raw)?,
+            Ok(Command::Send { to, raw }) => {
+                send_record(socket, records, config.max_records, to, raw)?
+            }
+            Ok(Command::SetReplies {
+                enabled,
+                acknowledged,
+            }) => {
+                replies_enabled = enabled;
+                acknowledged
+                    .send(Instant::now())
+                    .map_err(|_| io::Error::other("UDP reply control acknowledgement lost"))?;
+            }
             Err(mpsc::TryRecvError::Disconnected) => {
                 return Err(io::Error::other("UDP stream control disconnected"))
             }
@@ -207,7 +240,7 @@ fn run(
                     return Err(io::Error::other("invalid UDP stream datagram"));
                 }
                 received.fetch_add(1, Ordering::Release);
-                if let Some(reply) = &mut config.reply {
+                if let Some(reply) = config.reply.as_mut().filter(|_| replies_enabled) {
                     let current =
                         sequence.ok_or_else(|| io::Error::other("missing reply sequence"))?;
                     let packet = if current & 1 == 1 {
@@ -338,6 +371,48 @@ mod tests {
             .records
             .windows(2)
             .all(|pair| pair[0].at <= pair[1].at));
+    }
+
+    #[test]
+    fn reply_pause_is_acknowledged_and_preserves_receives() {
+        let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let peer = UdpStreamPeer::start(0, config(client.local_addr().unwrap())).unwrap();
+        let mut buf = [0; 128];
+        client.send_to(&packet(12, 0), peer.address()).unwrap();
+        client.recv_from(&mut buf).unwrap();
+        let paused = peer.set_replies(false, Duration::from_secs(1)).unwrap();
+        for n in 1..=5 {
+            client.send_to(&packet(12, n), peer.address()).unwrap();
+        }
+        let end = Instant::now() + Duration::from_secs(1);
+        while peer.received_count() < 6 {
+            assert!(Instant::now() < end);
+            thread::sleep(POLL);
+        }
+        let resumed = peer.set_replies(true, Duration::from_secs(1)).unwrap();
+        client.send_to(&packet(12, 6), peer.address()).unwrap();
+        let (len, _) = client.recv_from(&mut buf).unwrap();
+        assert_eq!(&buf[..len], &packet(42, 8));
+        let report = peer.shutdown(Duration::from_secs(1)).unwrap();
+        assert!(report.failure.is_none());
+        assert_eq!(
+            report
+                .records
+                .iter()
+                .filter(|record| {
+                    record.at >= paused
+                        && record.at < resumed
+                        && record.direction == Direction::Received
+                })
+                .count(),
+            5
+        );
+        assert!(!report.records.iter().any(|record| {
+            record.at >= paused && record.at < resumed && record.direction == Direction::Sent
+        }));
     }
 
     #[test]

@@ -50,6 +50,20 @@ fn internal_mac_check_rejects_a_missing_case() {
 }
 
 #[test]
+fn internal_client_worker_dispatches_before_normal_cli_parsing() {
+    let output = Command::new(env!("CARGO_BIN_EXE_rtjam-regression-runner"))
+        .args([
+            "internal-client-worker",
+            "missing-case.json",
+            "/tmp/unused-client-worker",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("internal client worker failed"));
+}
+
+#[test]
 fn parameter_probe_rejects_physical_or_unknown_device_before_opening() {
     let output = Command::new(env!("CARGO_BIN_EXE_rtjam-pcm-parameters"))
         .args([

@@ -257,7 +257,7 @@ fn identity(
     for (name, mode) in [
         ("case.json", 0o644),
         ("manifest.json", 0o644),
-        ("artifact.bin", 0o644),
+        ("artifact.bin", 0o755),
         ("runner.bin", 0o755),
     ] {
         fs::set_permissions(output.join(name), fs::Permissions::from_mode(mode))
@@ -534,7 +534,7 @@ pub fn run(
     manifest: &Path,
     artifact: &Path,
 ) -> io::Result<TerminalResult> {
-    run_mode(input, output, manifest, artifact, false, None, false)
+    run_mode(input, output, manifest, artifact, false, None, false, false)
 }
 
 /// Prove a synthetic MAC and loopback-only topology without running the product.
@@ -544,7 +544,7 @@ pub fn run_network_probe(
     manifest: &Path,
     artifact: &Path,
 ) -> io::Result<TerminalResult> {
-    run_mode(input, output, manifest, artifact, false, None, true)
+    run_mode(input, output, manifest, artifact, false, None, true, false)
 }
 
 /// Run a fixture-only, single-case audio suite on the local Docker host.
@@ -555,7 +555,7 @@ pub fn run_audio(
     artifact: &Path,
 ) -> io::Result<TerminalResult> {
     host_audio::require_root()?;
-    run_mode(input, output, manifest, artifact, true, None, false)
+    run_mode(input, output, manifest, artifact, true, None, false, false)
 }
 
 /// Exercise synthetic audio workers inside the same leased host lifecycle.
@@ -567,7 +567,16 @@ pub fn run_audio_probe(
     phase: Phase,
 ) -> io::Result<TerminalResult> {
     host_audio::require_root()?;
-    run_mode(input, output, manifest, artifact, true, Some(phase), false)
+    run_mode(
+        input,
+        output,
+        manifest,
+        artifact,
+        true,
+        Some(phase),
+        false,
+        false,
+    )
 }
 
 /// Exercise the audio probe with the isolated synthetic network identity.
@@ -579,7 +588,27 @@ pub fn run_network_audio_probe(
     phase: Phase,
 ) -> io::Result<TerminalResult> {
     host_audio::require_root()?;
-    run_mode(input, output, manifest, artifact, true, Some(phase), true)
+    run_mode(
+        input,
+        output,
+        manifest,
+        artifact,
+        true,
+        Some(phase),
+        true,
+        false,
+    )
+}
+
+/// Run the narrowly scoped experimental real-client duration case.
+pub fn run_client_probe(
+    input: &[u8],
+    output: &Path,
+    manifest: &Path,
+    artifact: &Path,
+) -> io::Result<TerminalResult> {
+    host_audio::require_root()?;
+    run_mode(input, output, manifest, artifact, true, None, true, true)
 }
 
 /// Recover a stale local audio suite described by the durable host intent.
@@ -725,9 +754,14 @@ fn run_mode(
     audio_enabled: bool,
     audio_phase: Option<Phase>,
     network_probe: bool,
+    client_probe: bool,
 ) -> io::Result<TerminalResult> {
     let case = Case::from_json(input).map_err(io::Error::other)?;
-    let blockers = case.execution_blockers();
+    let blockers = if client_probe {
+        case.client_probe_blockers()
+    } else {
+        case.execution_blockers()
+    };
     if !blockers.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -737,7 +771,9 @@ fn run_mode(
     fs::DirBuilder::new().mode(0o700).create(output)?;
     let mut journal = Journal::create(
         &output.join("journal.jsonl"),
-        if audio_phase.is_some() {
+        if client_probe {
+            "client-probe"
+        } else if audio_phase.is_some() {
             "audio-probe"
         } else if network_probe {
             "network-probe"
@@ -761,7 +797,7 @@ fn run_mode(
     let mut audio_session: Option<HostAudioSession> = None;
     let mut uncertain_audio_intent = false;
     let active = (|| -> Result<Outcome, Failure> {
-        if network_probe {
+        if network_probe && !client_probe {
             docker
                 .journal
                 .record(
@@ -814,7 +850,7 @@ fn run_mode(
                 "staged_identity",
                 &json!({
                     "case": case_blob, "manifest": manifest_blob, "artifact": artifact_blob,
-                    "runner": runner_blob, "synthetic_process_only": true
+                    "runner": runner_blob, "synthetic_process_only": !client_probe
                 }),
             )
             .map_err(|e| Failure::harness(e.to_string()))?;
@@ -1030,14 +1066,17 @@ fn run_mode(
             .and_then(|v| v.checked_add(case.deadlines_ms.teardown))
             .ok_or_else(|| Failure::harness("worker deadline overflow"))?;
         worker_started = true;
+        let phase_name = audio_phase.map(Phase::name);
         let mut args = vec!["exec", &id, "/tmp/runner.bin"];
-        if let Some(phase) = audio_phase {
+        if let Some(phase) = &phase_name {
             args.extend([
                 "internal-audio-probe",
                 "/tmp/case.json",
                 "/tmp/worker",
-                phase.name(),
+                phase.as_str(),
             ]);
+        } else if client_probe {
+            args.extend(["internal-client-worker", "/tmp/case.json", "/tmp/worker"]);
         } else {
             args.extend(["internal-worker", "/tmp/case.json", "/tmp/worker"]);
         }
@@ -1199,6 +1238,58 @@ fn run_mode(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identity_stages_verified_artifact_as_executable() {
+        let root = std::env::temp_dir().join(format!(
+            "rtjam-identity-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let output = root.join("output");
+        fs::create_dir(&output).unwrap();
+        let artifact = b"reference executable";
+        fs::write(root.join("reference"), artifact).unwrap();
+        let manifest = serde_json::to_vec(&json!({
+            "artifact_role": "reference",
+            "artifact": {"path": "reference", "sha256": digest(artifact)}
+        }))
+        .unwrap();
+        fs::write(root.join("manifest.json"), &manifest).unwrap();
+        let mut descriptor: Value =
+            serde_json::from_slice(include_bytes!("../examples/duration-hold.json")).unwrap();
+        descriptor["artifact"]["manifest_sha256"] = json!(digest(&manifest));
+        let input = serde_json::to_vec(&descriptor).unwrap();
+        let case = Case::from_json(&input).unwrap();
+        let (_, _, staged, _) = identity(
+            &case,
+            &output,
+            &input,
+            &root.join("manifest.json"),
+            &root.join("reference"),
+        )
+        .unwrap_or_else(|failure| panic!("{}", failure.reason));
+        verify_blob(&output, &staged).unwrap();
+        assert_eq!(
+            fs::metadata(output.join("artifact.bin"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755
+        );
+        for file in ["artifact.bin", "case.json", "manifest.json", "runner.bin"] {
+            fs::remove_file(output.join(file)).unwrap();
+        }
+        fs::remove_dir(output).unwrap();
+        fs::remove_file(root.join("reference")).unwrap();
+        fs::remove_file(root.join("manifest.json")).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
 
     #[test]
     fn isolation_requires_the_declared_image_and_no_host_resources() {

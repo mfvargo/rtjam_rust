@@ -10,7 +10,7 @@ supervises required fixtures and the selected client artifact, applies
 case-defined stimuli/faults, records observations, and proves cleanup.
 
 The runner currently has a case validator, fixture-only self-test and
-fixture-only Docker supervisor; see its
+fixture-only Docker supervisor and an experimental real-client duration path; see its
 [current-state contract](../../architecture/client-regression-runner.md).
 The full lifecycle and client suite are not implemented. Use the
 existing stable build environment and record the actual
@@ -45,6 +45,17 @@ milestone. Neither milestone alone establishes release-gate parity.
 Older suite handoffs refer to a dedicated VM; for these tasks use the trusted
 Docker-host lifecycle described here, without claiming it resets the host
 kernel or changes the broader slice's behavioral assertions.
+
+Streaming acceptance belongs to Task 9, not the Task 7 duration-probe or Task 8
+bounded-interaction cases. Task 9 evaluates room connection and sustained use:
+connecting to a room may take a few seconds, and perfect or lossless audio
+during startup is not required. Record startup timing and startup-only errors
+separately. A short startup discontinuity is not a blocker if the client
+reaches usable streaming within the case's declared connect budget and the
+disruption does not persist into steady state. Failure to reach streaming
+within that budget, or recurring/persistent errors or gaps after streaming is
+established, remains a failure. Cases declare their own observation budget;
+this is not a new product SLA.
 
 ### 1. Build and identify the reference client (T01) — complete
 
@@ -102,8 +113,9 @@ case-owned client settings, paired virtual PCM fixtures, actor readiness,
 correlated WebSocket/audio observations and both release forms. The
 [duration](../../../tools/client-regression/runner/examples/client-duration-hold.json)
 and [event](../../../tools/client-regression/runner/examples/client-event-hold.json)
-examples validate but are explicitly blocked: they are descriptions, not
-executable client tests. The scripted-peer and image identities in the examples are
+examples validate; ordinary execution remains blocked. The elapsed example
+can also be run through the experimental `client-probe` after providing an
+image digest; the event example remains unsupported. The scripted-peer and image identities in the examples are
 placeholders. Existing fixture-only cases remain supported. Unsupported
 capabilities are reported before the self-test allocates resources, and
 unknown oracles and invalid references are rejected. See the
@@ -255,24 +267,70 @@ and the event example's separate client and peer connections need the later
 multi-connection extension before that example can execute. Keep those
 capabilities blocked until their actual runner integration exists.
 
-### 7. Integrate and observe the unmodified client (E06)
+### 7. Integrate and observe the unmodified client — duration-probe integration complete
 
-- Launch the verified reference executable with a case-owned configuration,
-  local URLs and explicit virtual PCM names. Wire fixture and client
-  observations into the scheduler and journal; reserve the client's fixed UDP
-  port `9991` inside its network namespace. The client is long-running, so
-  supervise its whole process tree and use externally observed readiness
-  rather than process liveness or a fixed sleep.
-- **Done when:** a case can establish the declared client and fixture
-  readiness, capture actual request/response, process and audio evidence, and
-  tear down the client, peers, clock and resources. Missing capabilities,
-  unexpected behavior and cleanup failures have distinct, truthful outcomes.
+- Run one bounded elapsed-duration case against the verified, unmodified
+  reference executable with case-owned settings, local HTTP/WebSocket fixtures
+  and explicit virtual PCM names. Observe declared fixture/client readiness
+  and the actual scripted exchanges; supervise the client and tear down the
+  client, peers, clock and leased resources. Audio capture is retained as
+  evidence only. This task does not require a UDP peer, a broadcast-server
+  connection or proof of usable streaming.
+- **Done when:** the duration case has run against the actual client and
+  retained request/response, process and capture evidence, with verified
+  cleanup. Unsupported capabilities, unexpected behavior and cleanup failures
+  have distinct, truthful outcomes. A pass establishes only the declared
+  duration-case observations; it does not assert room connection, audio
+  delivery or streaming usability.
 
-**Progress, not complete:** A case-derived client launch primitive now writes
+**Implementation history before the integrated probe:** A case-derived client launch primitive writes
 the local settings and ALSA arguments and supervises a process group with
 bounded log capture. HTTP case declarations and their adapter now support the
 registration followed by a correlated ping; a single-connection WebSocket
 adapter translates independently specified room messages and raw wire chunks.
+A preliminary case-derived audio fixture starts a clock, prepares the declared
+virtual endpoints and can stream a sequence and capture raw frames after
+activation. Before integration, its ALSA path was not connected to the client
+worker. A supervised synthetic host probe
+exercised that path: two of four attempts passed, while the other two reported
+clock and feeder XRUNs. Moving capture finalization off the streaming thread
+did not establish a cause or eliminate the failures. A reporting error in the
+third attempt classified a joined worker's PCM error as a cleanup failure;
+the journal independently recorded container removal and timer restoration,
+and shutdown reporting was subsequently corrected. All four attempts are
+retained. The intermittent XRUNs leave reliability unproven, but did not by
+themselves block the bounded real-client attempt; activation was later
+integrated in the experimental duration probe.
+An instrumented synthetic A/B on `genie1` found that a controlled 8 ms
+stall immediately after the feeder's first write produced `EPIPE` with the
+default start threshold, while an experimental 1,024-frame start threshold
+passed the same stall before the PCM began running. Both unstalled variants
+also passed, and all four containers and host audio state were cleaned up.
+This identifies a reproducible startup vulnerability but does not establish
+the cause of prior XRUNs or solve real-client readiness and integration; see
+the [runner current-state spec](../../architecture/client-regression-runner.md#synthetic-audio-probe)
+for the trace and limitations.
+The follow-up synthetic experiment prefilled the Dummy clock as well and
+serviced it on a separate worker. A deliberate 200 ms setup delay caused an
+XRUN with the original single-thread clock, while the separate-clock variant
+continued writing through the delay and passed; the same variant also passed
+without the injected delay. All runs had verified cleanup. This demonstrates
+the setup-stall mechanism under deliberate stress, not that it caused the
+earlier spontaneous XRUNs or that real-client audio is ready.
+The subsequent 128/256/1,024-frame startup matrix produced one feeder
+`EPIPE` at 128/900 us and eight passes; the requested sleep offsets are not
+measured timer phases. A corrected post-start test passed a measured 4.060 ms
+stall with 1,024 frames queued and failed with `EPIPE` after a 30.062 ms
+stall. One-second synthetic streaming and preallocated-buffer captures both
+passed, with verified cleanup; neither establishes real-client stability.
+The [runner current-state spec](../../architecture/client-regression-runner.md#feeder-startup-running-stalls-and-capture-io-study)
+records all variants, invalid attempts and evidence limitations. These
+short synthetic results are diagnostic context, not a reason to require
+perfect startup audio or to keep tuning the harness before trying the real
+client. The separate clock, feeder prefill and buffered capture are
+experimental options, not mandatory acceptance settings; record whichever
+configuration is used and change it in response to observed real-client
+behavior.
 The HTTP adapter also supports holding a later scripted exchange, while an
 earlier registration completes; validation rejects a WebSocket release trigger
 when registration is at or after the held exchange. This permits a separate
@@ -280,14 +338,36 @@ single-client event-case design without using a synthetic continue event; it
 does not implement the existing multi-connection example. The fixture-only
 worker now executes HTTP sequences with a synthetic client, collecting each
 exchange and allowing the hold on the initial or a later response.
-Synthetic tests exercise these primitives; no real client has been launched
-through the runner. Remaining work is to integrate the supervisor's synthetic
-MAC provisioning into the real-client path,
-wire the verified artifact and client process into the worker and journal,
-integrate case-driven audio workers and peer events with the scheduler, and
-verify whole-container cleanup. The planned event example also needs its
-multi-connection WebSocket peer. Keep real-client, audio and WebSocket case
-capabilities blocked until these paths are executable and verified.
+The experimental `client-probe` now wires the verified artifact, synthetic MAC,
+case HTTP and WebSocket fixtures, scheduler and split-activation audio fixture
+into the existing leased supervisor. On `genie1`, the final build ran the
+unmodified reference through the duration hold, registration, WebSocket
+create/join, ping, audio capture and verified cleanup. It produced 48,000
+frames of silence; no broadcast server was connected and this does not prove
+usable audio. The result is a pass only for the declared event/capture
+observations, not an audio-quality or room-connection assertion. Earlier
+dispatch and HTTP-completion failures were retained. See the
+[runner current-state spec](../../architecture/client-regression-runner.md)
+for exact scope, identity and evidence. This completes the narrow duration
+integration for this narrowed Task 7 scope.
+
+Task 7 is complete under this duration-probe acceptance. Task 8 still must
+execute the observed-event case and replay both E06 cases. Task 9 owns the
+meaningful UDP/audio/room-streaming assertion. Keep unsupported general
+real-client capabilities blocked, and retain the silent capture as evidence
+without treating it as either streaming success or a Task 7 failure.
+
+A targeted isolated host probe found `/proc/asound` masked in a device-free
+container, so that path cannot be assumed available to the worker. An
+additional leased synthetic audio probe observed capture and playback open
+counts through ALSA's control device: 8/8 free before either synthetic
+endpoint opened, 7/8 capture after capture opened, then 7/8 playback after
+playback opened. Cleanup was verified. The counts are aggregate and do not
+identify the subdevice, owner, configuration or running state; they provide
+a candidate activation signal only when combined with isolation, subsequent
+real-client audio evidence and explicit race handling. They do not prove
+client readiness. See the [runner current-state spec](../../architecture/client-regression-runner.md)
+for the exact evidence and limitations.
 
 A fixture-only Docker run on `genie1` exercised registration followed by a
 held ping, using the reference artifact for identity staging only. The 50 ms
@@ -309,7 +389,7 @@ their absence verified.
 
 The certificate-enabled probe image ID was
 `sha256:e287ae72e31e18929bcfebd6863b8073c3a3f451468ef51df1c5633ad1e088ed`.
-its local mutable base and unpinned apt packages do not establish a
+Its local mutable base and unpinned apt packages do not establish a
 reproducible runtime image. The separate fixture-only `network-probe` supervisor path passed on
 `genie1` using that image, checked the inactive same-namespace pair, loopback
 routes and selected MAC, ran the synthetic HTTP worker, and verified container
@@ -345,14 +425,22 @@ retained in the session workspace.
   identity, outcome and verified cleanup are retained for every attempt.
   Record differences and failures. A hold is not evidence that the client has
   an application timeout: characterize actual behavior and keep watchdog
-  `case_timeout` separate.
+  `case_timeout` separate. Capture data in E06 is evidence only; E06 does not
+  require room connection or usable streaming. Task 9 owns room-connect and
+  audio acceptance and must distinguish startup-only discontinuities from
+  persistent steady-state errors.
 
 ### 9. Complete the broader first regression slice (R02-6)
 
 - Extend the fixtures and independent oracles as necessary for local
   registration and WebSocket room/command traffic, marked two-channel ALSA
   input, independent UDP observation and remote audio playback, a measured
-  mute or gain change, and status capture. Use the
+  mute or gain change, and status capture. The UDP fixture must deterministically
+  observe client packets and inject scripted packets; a full broadcast-server
+  mock is not required unless a case's declared predicates need one. Verify
+  usable streaming within the case's declared connect budget, while treating
+  startup-only discontinuities separately from persistent steady-state errors.
+  Use the
   [suite implementation sequence](client-suite-implementation.md) and its
   T05/T08 handoffs for command and signal expectations.
 - **Done when:** the unchanged reference satisfies every declared external
@@ -362,16 +450,30 @@ retained in the session workspace.
   liveness. Release-gate calibration and five planned reference replays remain
   later work (E08), not a claim made by this slice.
 
-**Next task:** Task 7. E07 diagnostics, E08 longer continuity/soak and the
-remaining regression inventory follow the slice unless a prerequisite above
-specifically requires part of them.
+**Next task:** Task 8. Exercise an observed-event release and replay both E06
+cases; retain the silent duration-probe capture as evidence, not as a streaming
+verdict. Task 9 establishes room/audio streaming with deterministic UDP
+observation and injection. After Task 9, assess audio continuity over a several-minute
+steady-state observation, excluding the separately recorded startup interval
+from the continuity assertion and using a nonrepeating counter oracle.
+E08 owns that longer observation; it should report gaps/errors and duration,
+not promise perfect audio or imply a universal stability guarantee. Run
+deeper E07 timing diagnostics if the real-client attempt fails to reach
+streaming within its declared budget or shows recurring/persistent errors
+after startup. The remaining regression inventory follows the slice unless a
+specific prerequisite requires it.
 
 ### Later: on-demand audio timing diagnostics
 
 **E07/E08 follow-up; not a prerequisite for the early client harness.**
 The two observed XRUNs may be transient host contention, but their causes
 are unverified. Preserve the failed and successful evidence; do not retry an
-XRUN within a case or infer stability from the passing attempts.
+XRUN within a case or infer stability from the passing attempts. Do not treat
+an isolated synthetic startup XRUN as a user-visible product failure by
+itself. Prioritize investigation when the real client cannot reach usable
+streaming within the declared room-connect budget, or when errors recur or
+audio gaps persist after startup. Keep startup and steady-state evidence
+separate so that a startup tolerance does not hide a later stream failure.
 
 Add opt-in timing instrumentation to the audio workers so a test can request
 enough evidence to investigate timing failures:
@@ -392,11 +494,12 @@ enough evidence to investigate timing failures:
   the unmodified client.
 - **Done when:** focused tests cover opt-in behavior, bounded overflow,
   timestamped PCM errors and cleanup without blocking a worker on a full
-  trace buffer. On the approved host, compare instrumentation on and off over
-  repeated equivalent runs, reporting measured timing overhead, dropped
-  events, XRUNs and host conditions; retain every outcome. Use that evidence
-  to guide a separate XRUN investigation and E08 continuity work, not to
-  assert an unmeasured latency guarantee or invent an SLA.
+  trace buffer. If real-client failures justify host investigation, compare
+  instrumentation on and off over equivalent runs, reporting measured timing
+  overhead, dropped events, XRUNs and host conditions; retain every outcome.
+  Use that evidence to guide E08 continuity work, not to pursue exact startup
+  timing absent a user-visible problem, assert an unmeasured latency guarantee
+  or invent an SLA.
 
 ### Later: T02/T04 support for Nation2 W03
 
@@ -701,7 +804,7 @@ These are the existing ownership and acceptance contracts for the
 start a dependent task until its listed prerequisites are available; tasks may
 report `blocked` with evidence rather than inventing a capability.
 
-**Progress:** E01's initial client and actor descriptor/validation is complete;
+**Historical progress snapshot:** E01's initial client and actor descriptor/validation is complete;
 real-client capabilities remain blocked until implemented. E02 has a cooperative
 file-lease/recovery-intent primitive and read-only audio inspection, but no host
 controller or recovery procedure. E03 has scheduler, journal and raw-evidence

@@ -7,8 +7,8 @@ The rtjam-nation web UI and service are external; this is not their source tree.
 
 **Status:** product-source baseline `d8c81d1` has been verified unchanged
 through `f5ad3e1`. The standalone regression runner is a tracked, separate
-package with fixture-only execution and synthetic audio probes; real-client
-execution is not yet implemented. Its
+package with fixture-only execution, synthetic audio probes and an experimental
+single-client duration case. Its
 exact state and offline test results are recorded in its
 [current-state spec](architecture/client-regression-runner.md).
 Paths and principal flows are code-verified; behavioral, platform, and
@@ -52,7 +52,7 @@ proposed work, not current behavior.
 
 | Task or symptom | Read | Start in code |
 | --- | --- | --- |
-| Client regression environment, ALSA parity coverage, or test-plan handoffs | [Runner current state](architecture/client-regression-runner.md); [client regression work items](work-items/testing/client-regression.md) | [Standalone runner](../tools/client-regression/runner); real-client lifecycle and case-driven audio remain unimplemented |
+| Client regression environment, ALSA parity coverage, or test-plan handoffs | [Runner current state](architecture/client-regression-runner.md); [client regression work items](work-items/testing/client-regression.md) | [Standalone runner](../tools/client-regression/runner); experimental duration-case client lifecycle, general execution remains incomplete |
 | Build, CLI, configuration, service launch, updates, or test selection | [Runtime and development](architecture/runtime-and-development.md) | [entrypoints](../examples), [manifest](../Cargo.toml), [configuration](../src/common/config.rs) |
 | Client startup, thread lifecycle, JACK/ALSA callbacks, or stopping audio | [Sound client](architecture/sound-client.md) | [client orchestration](../src/sound/client.rs), then the named backend |
 | Local monitoring, outbound mute, tuning, pedal loading, or effect integration | [Sound client](architecture/sound-client.md) | [JamEngine](../src/sound/jam_engine.rs); algorithms are external |

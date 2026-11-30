@@ -7,7 +7,7 @@ use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: rtjam-regression-runner validate <case.json> | fixture-self-test <case.json> <new-output-dir> | peer-self-test <new-output-dir> | run|run-audio|network-probe <case.json> <new-output-dir> <manifest.json> <artifact> | audio-probe|network-audio-probe <case.json> <new-output-dir> <manifest.json> <artifact> <phase> | audio-recover <new-output-dir> [--confirm-absent]";
+const USAGE: &str = "usage: rtjam-regression-runner validate <case.json> | fixture-self-test <case.json> <new-output-dir> | peer-self-test <new-output-dir> | run|run-audio|network-probe|client-probe <case.json> <new-output-dir> <manifest.json> <artifact> | audio-probe|network-audio-probe <case.json> <new-output-dir> <manifest.json> <artifact> <phase> | audio-recover <new-output-dir> [--confirm-absent]";
 
 fn main() -> ExitCode {
     match run() {
@@ -147,6 +147,16 @@ fn run() -> Result<ExitCode, String> {
             .map_err(|error| format!("internal worker failed: {error}"))?;
         return Ok(ExitCode::SUCCESS);
     }
+    if command == "internal-client-worker" {
+        let case = args.next().ok_or("missing internal case path")?;
+        let output = args.next().ok_or("missing internal output path")?;
+        if args.next().is_some() {
+            return Err("too many internal worker arguments".into());
+        }
+        worker::execute_client(Path::new(&case), Path::new(&output))
+            .map_err(|error| format!("internal client worker failed: {error}"))?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if command == "internal-verify-mac" {
         let case = args.next().ok_or("missing internal case path")?;
         if args.next().is_some() {
@@ -188,6 +198,7 @@ fn run() -> Result<ExitCode, String> {
             | (Some("run"), Some(_), Some(_), Some(_))
             | (Some("run-audio"), Some(_), Some(_), Some(_))
             | (Some("network-probe"), Some(_), Some(_), Some(_))
+            | (Some("client-probe"), Some(_), Some(_), Some(_))
     ) {
         return Err(USAGE.to_owned());
     }
@@ -233,7 +244,7 @@ fn run() -> Result<ExitCode, String> {
             })
         }
         (
-            Some(mode @ ("run" | "run-audio" | "network-probe")),
+            Some(mode @ ("run" | "run-audio" | "network-probe" | "client-probe")),
             Some(output),
             Some(manifest),
             Some(artifact),
@@ -241,9 +252,14 @@ fn run() -> Result<ExitCode, String> {
             let scope = match mode {
                 "run-audio" => "audio_suite_fixture_only",
                 "network-probe" => "network_identity_probe",
+                "client-probe" => "experimental_real_client",
                 _ => "fixture_only",
             };
-            let blockers = case.execution_blockers();
+            let blockers = if mode == "client-probe" {
+                case.client_probe_blockers()
+            } else {
+                case.execution_blockers()
+            };
             if !blockers.is_empty() {
                 println!(
                     "{}",
@@ -263,6 +279,7 @@ fn run() -> Result<ExitCode, String> {
             let run = match mode {
                 "run-audio" => supervisor::run_audio,
                 "network-probe" => supervisor::run_network_probe,
+                "client-probe" => supervisor::run_client_probe,
                 _ => supervisor::run,
             };
             let result = run(

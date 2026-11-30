@@ -20,6 +20,21 @@ pub enum Phase {
     SilenceB,
     Sequence,
     ParametersExact,
+    CaseFixture,
+    CaseFixturePrefill,
+    CaseFixtureDelay,
+    CaseFixturePrefillDelay,
+    CaseFixtureSetupDelay,
+    CaseFixtureSeparateClock,
+    CaseFixtureSeparateClockDelay,
+    CaseFixtureOpenObservation,
+    CaseStudy {
+        threshold: u16,
+        offset_us: u16,
+        stall_ms: u16,
+        buffered: bool,
+        long: bool,
+    },
 }
 
 impl Phase {
@@ -31,11 +46,65 @@ impl Phase {
             "silence-b" => Some(Self::SilenceB),
             "sequence" => Some(Self::Sequence),
             "parameters-exact" => Some(Self::ParametersExact),
-            _ => None,
+            "case-fixture" => Some(Self::CaseFixture),
+            "case-fixture-prefill" => Some(Self::CaseFixturePrefill),
+            "case-fixture-delay" => Some(Self::CaseFixtureDelay),
+            "case-fixture-prefill-delay" => Some(Self::CaseFixturePrefillDelay),
+            "case-fixture-setup-delay" => Some(Self::CaseFixtureSetupDelay),
+            "case-fixture-separate-clock" => Some(Self::CaseFixtureSeparateClock),
+            "case-fixture-separate-clock-delay" => Some(Self::CaseFixtureSeparateClockDelay),
+            "case-fixture-open-observation" => Some(Self::CaseFixtureOpenObservation),
+            _ => {
+                let parts: Vec<_> = value.split('-').collect();
+                if parts.len() != 6 || parts[0] != "case" || parts[1] != "study" {
+                    return None;
+                }
+                let threshold = parts[2].parse().ok()?;
+                let offset_us = parts[3].parse().ok()?;
+                let stall_ms = parts[4].parse().ok()?;
+                let (buffered, long) = match parts[5] {
+                    "stream" => (false, false),
+                    "buffer" => (true, false),
+                    "longstream" => (false, true),
+                    "longbuffer" => (true, true),
+                    _ => return None,
+                };
+                if ![128, 256, 1024].contains(&threshold)
+                    || ![0, 900, 1800].contains(&offset_us)
+                    || ![0, 4, 30].contains(&stall_ms)
+                {
+                    return None;
+                }
+                Some(Self::CaseStudy {
+                    threshold,
+                    offset_us,
+                    stall_ms,
+                    buffered,
+                    long,
+                })
+            }
         }
     }
 
-    pub fn name(self) -> &'static str {
+    pub fn name(self) -> String {
+        if let Self::CaseStudy {
+            threshold,
+            offset_us,
+            stall_ms,
+            buffered,
+            long,
+        } = self
+        {
+            return format!(
+                "case-study-{threshold}-{offset_us}-{stall_ms}-{}",
+                match (buffered, long) {
+                    (false, false) => "stream",
+                    (true, false) => "buffer",
+                    (false, true) => "longstream",
+                    (true, true) => "longbuffer",
+                }
+            );
+        }
         match self {
             Self::Markers => "markers",
             Self::Swapped => "swapped",
@@ -43,7 +112,17 @@ impl Phase {
             Self::SilenceB => "silence-b",
             Self::Sequence => "sequence",
             Self::ParametersExact => "parameters-exact",
+            Self::CaseFixture => "case-fixture",
+            Self::CaseFixturePrefill => "case-fixture-prefill",
+            Self::CaseFixtureDelay => "case-fixture-delay",
+            Self::CaseFixturePrefillDelay => "case-fixture-prefill-delay",
+            Self::CaseFixtureSetupDelay => "case-fixture-setup-delay",
+            Self::CaseFixtureSeparateClock => "case-fixture-separate-clock",
+            Self::CaseFixtureSeparateClockDelay => "case-fixture-separate-clock-delay",
+            Self::CaseFixtureOpenObservation => "case-fixture-open-observation",
+            Self::CaseStudy { .. } => unreachable!(),
         }
+        .into()
     }
 
     fn pattern(self, cable: usize) -> Option<(i16, i16)> {
@@ -54,7 +133,19 @@ impl Phase {
             (Self::Swapped, 1) => Some((-12000, 0)),
             (Self::SilenceA, 0) | (Self::SilenceB, 1) => Some((0, 0)),
             (Self::Sequence, _) => None,
-            (Self::ParametersExact, _) => unreachable!(),
+            (
+                Self::ParametersExact
+                | Self::CaseFixture
+                | Self::CaseFixturePrefill
+                | Self::CaseFixtureDelay
+                | Self::CaseFixturePrefillDelay
+                | Self::CaseFixtureSetupDelay
+                | Self::CaseFixtureSeparateClock
+                | Self::CaseFixtureSeparateClockDelay
+                | Self::CaseFixtureOpenObservation
+                | Self::CaseStudy { .. },
+                _,
+            ) => unreachable!(),
             _ => unreachable!(),
         }
     }
@@ -340,6 +431,23 @@ pub fn run(phase: Phase, timeout: Duration) -> ProbeReport {
         clock_final_running: false,
         errors: Vec::new(),
     };
+    if matches!(
+        phase,
+        Phase::CaseFixture
+            | Phase::CaseFixturePrefill
+            | Phase::CaseFixtureDelay
+            | Phase::CaseFixturePrefillDelay
+            | Phase::CaseFixtureSetupDelay
+            | Phase::CaseFixtureSeparateClock
+            | Phase::CaseFixtureSeparateClockDelay
+            | Phase::CaseFixtureOpenObservation
+            | Phase::CaseStudy { .. }
+    ) {
+        result
+            .errors
+            .push("case-fixture requires its dedicated worker".into());
+        return result;
+    }
     if matches!(phase, Phase::ParametersExact) {
         let mut handles = Vec::new();
         for role in ["feeder", "client_capture", "client_playback", "recorder"] {
@@ -476,7 +584,7 @@ pub fn run(phase: Phase, timeout: Duration) -> ProbeReport {
         let cable = usize::from(report.role == "recorder");
         if phase.pattern(cable).is_some() {
             if let Err(error) = verify_probe_markers(
-                phase.name(),
+                &phase.name(),
                 if cable == 0 { Cable::A } else { Cable::B },
                 &report.capture,
                 CAPTURE,
@@ -519,6 +627,15 @@ pub fn run(phase: Phase, timeout: Duration) -> ProbeReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn case_study_phase_round_trips_and_rejects_unbounded_parameters() {
+        let name = "case-study-256-900-4-longbuffer";
+        assert_eq!(Phase::parse(name).unwrap().name(), name);
+        assert!(Phase::parse("case-study-257-900-4-buffer").is_none());
+        assert!(Phase::parse("case-study-256-900-3000-buffer").is_none());
+        assert!(Phase::parse("case-study-256-900-4-unknown").is_none());
+    }
 
     #[test]
     fn sequence_changes_both_channels_and_accepts_a_partial_block_offset() {

@@ -3,10 +3,13 @@ use std::collections::HashSet;
 use std::fmt;
 
 mod actors;
+pub mod audio_fixture;
+pub mod audio_fixture_probe;
 pub mod audio_host;
 pub mod audio_pcm;
 pub mod audio_probe;
 pub mod client_actor;
+mod client_worker;
 pub mod evidence;
 pub mod fixture_selftest;
 pub mod host_audio;
@@ -403,6 +406,58 @@ impl Case {
             .any(|fixture| matches!(fixture, Fixture::Http { id, .. } if id != actor))
         {
             blockers.push("multiple HTTP fixtures are not implemented");
+        }
+        blockers
+    }
+
+    /// The experimental client probe supports only the initial duration slice.
+    pub fn client_probe_blockers(&self) -> Vec<&'static str> {
+        let mut blockers = Vec::new();
+        let client_id = match self.single_client_probe_info() {
+            Ok((id, _)) => Some(id),
+            Err(reason) => {
+                blockers.push(reason);
+                None
+            }
+        };
+        if !matches!(self.schedule.release, Release::Elapsed { .. }) {
+            blockers.push("client probe supports elapsed holds only");
+        }
+        for capability in &self.requires {
+            if matches!(capability, Capability::TestDriverEventsV1) {
+                blockers.push("client probe does not run test drivers");
+            }
+        }
+        if self.fixtures.len() != 3
+            || self
+                .fixtures
+                .iter()
+                .filter(|f| matches!(f, Fixture::Http { .. }))
+                .count()
+                != 1
+            || self
+                .fixtures
+                .iter()
+                .filter(|f| matches!(f, Fixture::Websocket { .. }))
+                .count()
+                != 1
+            || self
+                .fixtures
+                .iter()
+                .filter(|f| matches!(f, Fixture::Audio { .. }))
+                .count()
+                != 1
+        {
+            blockers.push("client probe requires one HTTP, WebSocket and audio fixture");
+        }
+        if self.fixtures.iter().any(|fixture| match fixture {
+            Fixture::Websocket { messages, .. } => messages.iter().any(|message| {
+                Some(message.peer_actor.as_str()) != client_id
+                    || message.direction == WebsocketDirection::Sent
+            }),
+            _ => false,
+        }) {
+            blockers.push("client probe supports only incoming messages from its single client");
         }
         blockers
     }
@@ -1050,6 +1105,27 @@ mod tests {
             assert!(blockers.contains(&"WebSocket fixtures are not implemented"));
             assert!(blockers.contains(&"virtual audio fixtures are not implemented"));
         }
+    }
+
+    #[test]
+    fn client_probe_accepts_duration_but_rejects_unimplemented_event_case() {
+        let duration = Case::from_json(CLIENT_DURATION.as_bytes()).unwrap();
+        assert!(duration.client_probe_blockers().is_empty());
+        assert!(!duration.execution_blockers().is_empty());
+        let event = Case::from_json(CLIENT_EVENT.as_bytes()).unwrap();
+        assert!(event
+            .client_probe_blockers()
+            .contains(&"client probe supports elapsed holds only"));
+        assert!(!event.client_probe_blockers().is_empty());
+        let outbound = case_with_change(CLIENT_DURATION, |case| {
+            case["fixtures"][1]["messages"].as_array_mut().unwrap().push(json!({
+                "id": "outbound", "direction": "sent", "peer_actor": "client", "payload": "hello"
+            }));
+        })
+        .unwrap();
+        assert!(outbound
+            .client_probe_blockers()
+            .contains(&"client probe supports only incoming messages from its single client"));
     }
 
     #[test]

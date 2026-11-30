@@ -1,3 +1,5 @@
+use crate::audio_fixture::{ProbeOptions, TRACE_FILE};
+use crate::audio_fixture_probe;
 use crate::audio_probe::{self, Phase};
 use crate::evidence::write_blob;
 use crate::fixture_selftest::{self, Recorder};
@@ -5,6 +7,7 @@ use crate::journal::{Cleanup, Outcome};
 use crate::{Case, ResultCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::net::SocketAddr;
@@ -75,6 +78,37 @@ pub fn execute(case_path: &Path, output: &Path) -> io::Result<()> {
     result.sync_all()
 }
 
+/// Internal experimental client worker, launched by the leased supervisor.
+pub fn execute_client(case_path: &Path, output: &Path) -> io::Result<()> {
+    let case = Case::from_json(&fs::read(case_path)?).map_err(io::Error::other)?;
+    let blockers = case.client_probe_blockers();
+    if !blockers.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            blockers.join("; "),
+        ));
+    }
+    crate::network_identity::verify(case_path)?;
+    let start = Instant::now();
+    fs::DirBuilder::new().mode(0o700).create(output)?;
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(output.join("worker-events.jsonl"))?;
+    let mut recorder = Transcript { file, start };
+    let (outcome, cleanup) = crate::client_worker::execute(&case, output, &mut recorder, start)?;
+    let mut result = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(output.join("worker-result.json"))?;
+    serde_json::to_writer(&mut result, &WorkerResult { outcome, cleanup })
+        .map_err(io::Error::other)?;
+    result.write_all(b"\n")?;
+    result.sync_all()
+}
+
 /// Run a bounded, synthetic virtual-audio proof; never starts the product.
 pub fn execute_audio(case_path: &Path, output: &Path, phase: Phase) -> io::Result<()> {
     let case = Case::from_json(&fs::read(case_path)?).map_err(io::Error::other)?;
@@ -93,6 +127,155 @@ pub fn execute_audio(case_path: &Path, output: &Path, phase: Phase) -> io::Resul
         .mode(0o600)
         .open(output.join("worker-events.jsonl"))?;
     let mut recorder = Transcript { file, start };
+    if matches!(
+        phase,
+        Phase::CaseFixture
+            | Phase::CaseFixturePrefill
+            | Phase::CaseFixtureDelay
+            | Phase::CaseFixturePrefillDelay
+            | Phase::CaseFixtureSetupDelay
+            | Phase::CaseFixtureSeparateClock
+            | Phase::CaseFixtureSeparateClockDelay
+            | Phase::CaseFixtureOpenObservation
+            | Phase::CaseStudy { .. }
+    ) {
+        let report = audio_fixture_probe::run(
+            output,
+            Duration::from_millis(case.deadlines_ms.scenario),
+            ProbeOptions {
+                feeder_prefill: matches!(
+                    phase,
+                    Phase::CaseFixturePrefill
+                        | Phase::CaseFixturePrefillDelay
+                        | Phase::CaseFixtureSetupDelay
+                        | Phase::CaseFixtureSeparateClock
+                        | Phase::CaseFixtureSeparateClockDelay
+                        | Phase::CaseFixtureOpenObservation
+                ),
+                delay_after_first_write: matches!(
+                    phase,
+                    Phase::CaseFixtureDelay | Phase::CaseFixturePrefillDelay
+                ),
+                separate_clock: matches!(
+                    phase,
+                    Phase::CaseFixtureSeparateClock
+                        | Phase::CaseFixtureSeparateClockDelay
+                        | Phase::CaseFixtureOpenObservation
+                        | Phase::CaseStudy { .. }
+                ),
+                delay_during_setup: matches!(
+                    phase,
+                    Phase::CaseFixtureSetupDelay | Phase::CaseFixtureSeparateClockDelay
+                ),
+                study: match phase {
+                    Phase::CaseStudy {
+                        threshold,
+                        offset_us,
+                        stall_ms,
+                        buffered,
+                        long,
+                    } => Some(crate::audio_fixture::StudyOptions {
+                        threshold,
+                        offset_us,
+                        stall_ms,
+                        buffered,
+                        long,
+                    }),
+                    _ => None,
+                },
+            },
+            phase == Phase::CaseFixtureOpenObservation,
+        );
+        match fs::read(output.join(TRACE_FILE)) {
+            Ok(bytes) => {
+                let raw = crate::evidence::RawEvidence {
+                    id: TRACE_FILE.into(),
+                    byte_count: bytes.len() as u64,
+                    sha256: format!("{:x}", Sha256::digest(&bytes)),
+                };
+                recorder.record(
+                    "audio",
+                    "case_fixture_trace",
+                    &serde_json::json!({"raw": raw, "phase": phase.name()}),
+                )?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound && report.is_err() => {
+                recorder.record(
+                    "audio",
+                    "case_fixture_trace_unavailable",
+                    &serde_json::json!({"reason": "worker did not produce trace"}),
+                )?;
+            }
+            Err(error) => return Err(error),
+        }
+        let (outcome, cleanup) = match report {
+            Ok(report) => {
+                for parameters in &report.parameters {
+                    recorder.record(
+                        "audio",
+                        "pcm_parameters",
+                        &serde_json::to_value(parameters)?,
+                    )?;
+                }
+                recorder.record(
+                    "audio",
+                    "fixture_capture",
+                    &serde_json::json!({"raw": report.fixture_capture}),
+                )?;
+                recorder.record(
+                    "audio",
+                    "peer_capture",
+                    &serde_json::json!({"raw": report.peer_capture}),
+                )?;
+                recorder.record(
+                    "audio",
+                    "case_fixture_probe",
+                    &serde_json::json!({
+                        "clock_ready_frames": report.clock_frames,
+                        "peer_first_frame": report.peer_first_frame,
+                        "endpoint_availability": report.endpoint_availability,
+                        "product_client_executed": false,
+                    }),
+                )?;
+                (
+                    Outcome {
+                        code: ResultCode::Passed,
+                        reason:
+                            "synthetic case-audio fixture probe passed; product client was not run"
+                                .into(),
+                    },
+                    Cleanup::Verified,
+                )
+            }
+            Err(failure) => {
+                recorder.record(
+                    "audio",
+                    "case_fixture_probe_failure",
+                    &serde_json::json!({"error": failure.error.to_string(), "cleanup_error": failure.cleanup_error}),
+                )?;
+                let cleanup = match failure.cleanup_error {
+                    Some(reason) => Cleanup::Failed { reason },
+                    None => Cleanup::Verified,
+                };
+                (
+                    Outcome {
+                        code: ResultCode::HarnessError,
+                        reason: failure.error.to_string(),
+                    },
+                    cleanup,
+                )
+            }
+        };
+        let mut result = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(output.join("worker-result.json"))?;
+        serde_json::to_writer(&mut result, &WorkerResult { outcome, cleanup })
+            .map_err(io::Error::other)?;
+        result.write_all(b"\n")?;
+        return result.sync_all();
+    }
     let report = audio_probe::run(phase, Duration::from_millis(case.deadlines_ms.scenario));
     for parameters in &report.parameters {
         recorder.record(

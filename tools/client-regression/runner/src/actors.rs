@@ -95,6 +95,22 @@ struct Audio {
 }
 
 impl Case {
+    pub(crate) fn single_client_probe_info(&self) -> Result<(&str, &[Event]), &'static str> {
+        if self.actors.len() != 1 {
+            return Err("client probe requires exactly one actor");
+        }
+        let actor = &self.actors[0];
+        if !matches!(actor.implementation, Implementation::RtjamSound { .. })
+            || actor.client.is_none()
+            || !actor.stimuli.is_empty()
+            || !actor.connections.is_empty()
+            || !actor.endpoints.is_empty()
+        {
+            return Err("client probe supports one unadorned rtjam_sound actor");
+        }
+        Ok((&actor.id, &actor.readiness))
+    }
+
     /// Resolve a validated client's configured fixture endpoints for a future worker.
     pub fn client_launch(
         &self,

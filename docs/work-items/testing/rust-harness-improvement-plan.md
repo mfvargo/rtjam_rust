@@ -295,6 +295,34 @@ about one stream shape.
 **Purpose:** make failures consumable by an agent without turning the harness
 into a diagnostics product.
 
+**Status: complete for the demonstrated functional cases.** The client
+records source and receipt times, hashes the bounded audio trace, reports
+coalesced/no-progress counts and makes trace overflow or persistence failure a
+non-pass. The supervisor emits a compact summary and human-readable failure
+summary; the terminal journal remains authoritative. Focused offline tests
+cover trace overflow and ordering, malformed trace controls and summary
+persistence/cleanup failures.
+
+On `genie1`, each of the five reference cases ran once with tracing enabled
+and once disabled, using runner SHA-256
+`3d883e3a19fbb598c449144b346be86c42a87ddaf342e84498976ed2ae140cfc`
+and the unchanged client, manifest and image identities recorded in Step 3.
+All ten passed with verified cleanup; independent checks verified raw hashes,
+trace completeness and timestamp ordering, commands, status and the declared
+UDP/PCM predicates. The paired descriptors differed only in attempt ID and
+trace mode. Enabled traces retained 3,017–5,958 events without overwrites.
+The host timer was restored, inspected Loopback PCMs were closed, and no
+owned container or active recovery intent remained. The retained archive is
+`files/client-step4/evidence.tar` in the session workspace (SHA-256
+`a0043d3348ef8df0743fea6712e0aaccbc9cb4e4b19dce70f04a6acf55f9c28d`).
+
+Equivalence here means both modes satisfied the same case-defined functional
+limits, including 300 packets/second minimum, at most 5% sequence breaks,
+signal, mute and playback thresholds, connection budgets and scenario
+deadlines. The status-only case checks the metronome status transition, not
+audible output. This single paired observation is not a bound on tracing's
+performance overhead or a stability, dedicated-Pi or longevity claim.
+
 Capture only information needed to reconstruct a case:
 
 - case/attempt/artifact/image identities;

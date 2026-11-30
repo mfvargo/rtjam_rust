@@ -1,8 +1,10 @@
 //! Experimental single-client hold cases, run only inside the supervised container.
-use crate::audio_fixture::{AudioEvent, AudioFixture, ProbeOptions, StudyOptions};
+use crate::audio_fixture::{
+    AudioEvent, AudioFixture, ProbeOptions, StudyOptions, TRACE_FILE, TRACE_LIMIT,
+};
 use crate::client_actor::{ClientLaunch, ClientProcess};
 use crate::client_stream;
-use crate::evidence::write_blob;
+use crate::evidence::{write_blob, RawEvidence};
 use crate::fixture_selftest::Recorder;
 use crate::http_fixture::{FixtureEvent as HttpEvent, HttpFixture};
 use crate::journal::{Cleanup, Outcome};
@@ -18,9 +20,12 @@ use rtjam_regression_peer::udp_stream::{Config as UdpConfig, UdpStreamPeer};
 use rtjam_regression_peer::PeerExit;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::io;
+use std::io::Read;
 use std::net::SocketAddr;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::mpsc::RecvTimeoutError;
 use std::thread;
@@ -125,6 +130,7 @@ struct Resources {
     audio: Option<AudioFixture>,
     client: Option<ClientProcess>,
     udp: Option<UdpStreamPeer>,
+    audio_trace: bool,
     cleanup_errors: Vec<String>,
 }
 
@@ -134,6 +140,10 @@ trait PcmControl {
 
 trait ClientEnvironment {
     type Control: PcmControl;
+
+    fn audio_trace(&self, case: &Case) -> bool {
+        case.instrumentation.audio_trace
+    }
 
     fn start_audio(
         &mut self,
@@ -183,6 +193,7 @@ impl ClientEnvironment for HostEnvironment {
             ProbeOptions {
                 feeder_prefill: true,
                 separate_clock: true,
+                disable_trace: !case.instrumentation.audio_trace,
                 study: Some(StudyOptions {
                     threshold: 1024,
                     offset_us: 0,
@@ -342,8 +353,8 @@ fn cleanup_resources(
         }
     }
     if let Some(audio) = resources.audio.take() {
-        match audio.shutdown_checked(remaining()) {
-            Ok(Ok(())) => {}
+        let joined = match audio.shutdown_checked(remaining()) {
+            Ok(Ok(())) => true,
             Ok(Err(error)) => {
                 if let Err(record_error) = journal.record(
                     "audio",
@@ -360,8 +371,19 @@ fn cleanup_resources(
                         reason: format!("audio worker: {error}"),
                     };
                 }
+                true
             }
-            Err(error) => cleanup_errors.push(format!("audio cleanup: {error}")),
+            Err(error) => {
+                cleanup_errors.push(format!("audio cleanup: {error}"));
+                false
+            }
+        };
+        if joined && resources.audio_trace {
+            if let Err(error) = record_audio_trace(output, journal) {
+                if recording_error.is_none() {
+                    recording_error = Some(error);
+                }
+            }
         }
     }
     if let Some(udp) = resources.udp.take() {
@@ -400,6 +422,91 @@ fn cleanup_resources(
         }
     };
     Ok((outcome, cleanup))
+}
+
+fn record_audio_trace(output: &Path, journal: &mut dyn Recorder) -> io::Result<()> {
+    const LIMIT: u64 = 8 * 1024 * 1024;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(output.join(TRACE_FILE))?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() > LIMIT {
+        return Err(io::Error::other(
+            "audio trace is not a bounded regular file",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != metadata.len() || bytes.len() as u64 > LIMIT {
+        return Err(io::Error::other(
+            "audio trace changed or exceeded its limit",
+        ));
+    }
+    let trace: Value = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+    let overwritten = trace["overwritten"]
+        .as_u64()
+        .ok_or_else(|| io::Error::other("audio trace lacks overflow count"))?;
+    let clock_no_progress = trace["clock_no_progress"]
+        .as_u64()
+        .ok_or_else(|| io::Error::other("audio trace lacks clock no-progress count"))?;
+    let feeder_no_progress = trace["feeder_no_progress"]
+        .as_u64()
+        .ok_or_else(|| io::Error::other("audio trace lacks feeder no-progress count"))?;
+    let clock_successful = trace["clock_successful"]
+        .as_u64()
+        .ok_or_else(|| io::Error::other("audio trace lacks clock success count"))?;
+    let clock_coalesced = trace["clock_coalesced"]
+        .as_u64()
+        .ok_or_else(|| io::Error::other("audio trace lacks clock coalescing count"))?;
+    if clock_coalesced > clock_successful {
+        return Err(io::Error::other("audio trace has invalid coalescing count"));
+    }
+    let events = trace["events"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("audio trace lacks events"))?;
+    if events.len() > TRACE_LIMIT {
+        return Err(io::Error::other("audio trace event limit exceeded"));
+    }
+    let mut previous = 0;
+    for event in events {
+        let elapsed = event["elapsed_ns"]
+            .as_u64()
+            .ok_or_else(|| io::Error::other("audio trace has invalid timestamp"))?;
+        let started = event
+            .get("call_started_ns")
+            .ok_or_else(|| io::Error::other("audio trace lacks call timestamp"))?;
+        if !started.is_null() && started.as_u64().is_none() {
+            return Err(io::Error::other("audio trace has invalid call timestamp"));
+        }
+        if elapsed < previous || started.as_u64().is_some_and(|started| started > elapsed) {
+            return Err(io::Error::other("audio trace timestamps are out of order"));
+        }
+        previous = elapsed;
+    }
+    let raw = RawEvidence {
+        id: TRACE_FILE.into(),
+        sha256: format!("{:x}", Sha256::digest(&bytes)),
+        byte_count: bytes.len() as u64,
+    };
+    journal.record(
+        "audio",
+        "audio_trace",
+        &json!({
+            "raw": raw,
+            "overwritten": overwritten,
+            "clock_no_progress": clock_no_progress,
+            "feeder_no_progress": feeder_no_progress,
+            "clock_successful": clock_successful,
+            "clock_coalesced": clock_coalesced,
+        }),
+    )?;
+    if overwritten != 0 {
+        return Err(io::Error::other(format!(
+            "audio trace incomplete: {overwritten} events overwritten"
+        )));
+    }
+    Ok(())
 }
 
 fn record_peer_exit(
@@ -487,6 +594,14 @@ fn exercise(
             .start_audio(case, audio_id, output, Duration::from_millis(total_ms))
             .map_err(|e| Failure::harness(format!("start audio: {e}")))?,
     );
+    resources.audio_trace = environment.audio_trace(case);
+    journal
+        .record(
+            "audio",
+            "audio_trace_mode",
+            &json!({"enabled": resources.audio_trace}),
+        )
+        .map_err(|e| Failure::harness(e.to_string()))?;
     if let Some(stream) = &case.stream_probe {
         let (port, expected_sender) = environment
             .udp_addresses(stream.udp_port)
@@ -813,6 +928,7 @@ fn exercise(
         if !http_closed {
             match http.recv_timeout(Duration::ZERO) {
                 Ok(HttpEvent::Observation(o)) => {
+                    let received = Instant::now();
                     let raw = if let Some(bytes) = o.raw {
                         raw_sequence += 1;
                         Some(
@@ -822,7 +938,7 @@ fn exercise(
                     } else {
                         None
                     };
-                    journal.record(http_id, "fixture_event", &json!({"event": o.event, "raw": raw, "source_monotonic_ns": o.at.duration_since(origin).as_nanos()}))
+                    journal.record(http_id, "fixture_event", &json!({"event": o.event, "raw": raw, "source_monotonic_ns": o.at.duration_since(origin).as_nanos(), "received_monotonic_ns": received.duration_since(origin).as_nanos()}))
                     .map_err(|e| Failure::harness(e.to_string()))?;
                     if o.event.correlation_id.as_deref() == Some(request_id) {
                         if o.event.kind == EventKind::HttpResponseHeld {
@@ -924,7 +1040,8 @@ fn exercise(
         }
         match ws.recv_timeout(Duration::ZERO) {
             Ok(WsEvent::Observation { event, at }) => {
-                journal.record(ws_id, "fixture_event", &json!({"event": event, "source_monotonic_ns": at.duration_since(origin).as_nanos()}))
+                let received = Instant::now();
+                journal.record(ws_id, "fixture_event", &json!({"event": event, "source_monotonic_ns": at.duration_since(origin).as_nanos(), "received_monotonic_ns": received.duration_since(origin).as_nanos()}))
                     .map_err(|e| Failure::harness(e.to_string()))?;
                 if event.kind == EventKind::WebsocketMessageSent
                     && event.correlation_id.as_deref() == stimulus_id
@@ -960,13 +1077,15 @@ fn exercise(
                 handle_decision(decision, http, journal, &mut released)?;
             }
             Ok(WsEvent::Wire { incoming, raw, at }) => {
+                let received = Instant::now();
                 raw_sequence += 1;
                 let blob = write_blob(output, &format!("websocket-{raw_sequence:04}.bin"), &raw)
                     .map_err(|e| Failure::harness(e.to_string()))?;
-                journal.record(ws_id, "websocket_wire", &json!({"incoming": incoming, "raw": blob, "source_monotonic_ns": at.duration_since(origin).as_nanos()}))
+                journal.record(ws_id, "websocket_wire", &json!({"incoming": incoming, "raw": blob, "source_monotonic_ns": at.duration_since(origin).as_nanos(), "received_monotonic_ns": received.duration_since(origin).as_nanos()}))
                     .map_err(|e| Failure::harness(e.to_string()))?;
             }
             Ok(WsEvent::Telemetry { text, at }) => {
+                let received = Instant::now();
                 let envelope: serde_json::Value = serde_json::from_str(&text)
                     .map_err(|e| Failure::harness(format!("parse telemetry envelope: {e}")))?;
                 let message: serde_json::Value = serde_json::from_str(
@@ -975,7 +1094,7 @@ fn exercise(
                         .ok_or_else(|| Failure::harness("telemetry message missing"))?,
                 )
                 .map_err(|e| Failure::harness(format!("parse telemetry message: {e}")))?;
-                journal.record(ws_id, "telemetry", &json!({"message": message, "source_monotonic_ns": at.duration_since(origin).as_nanos()}))
+                journal.record(ws_id, "telemetry", &json!({"message": message, "source_monotonic_ns": at.duration_since(origin).as_nanos(), "received_monotonic_ns": received.duration_since(origin).as_nanos()}))
                     .map_err(|e| Failure::harness(e.to_string()))?;
                 if let Some(status) = &case.status_probe {
                     if !status_issued && status.matches(&message, status.initial_mute) {
@@ -1033,6 +1152,7 @@ fn exercise(
                 raw,
                 at,
             }) => {
+                let received = Instant::now();
                 let bytes = std::fs::read(output.join(&raw.id))
                     .map_err(|e| Failure::harness(format!("read audio capture: {e}")))?;
                 if bytes.len() as u64 != raw.byte_count || bytes.len() % 4 != 0 {
@@ -1048,7 +1168,7 @@ fn exercise(
                     correlation_id: Some(capture_id),
                     peer_actor: None,
                 };
-                journal.record(audio_id, "fixture_event", &json!({"event": event, "raw": raw, "nonzero_samples": nonzero_samples, "source_monotonic_ns": at.duration_since(origin).as_nanos()}))
+                journal.record(audio_id, "fixture_event", &json!({"event": event, "raw": raw, "nonzero_samples": nonzero_samples, "source_monotonic_ns": at.duration_since(origin).as_nanos(), "received_monotonic_ns": received.duration_since(origin).as_nanos()}))
                     .map_err(|e| Failure::harness(e.to_string()))?;
                 observed.push(event);
                 captured = true;
@@ -1324,6 +1444,50 @@ mod tests {
             response("other", "ping", EventKind::HttpResponseReleased),
         ];
         assert_eq!(completed_http_responses(&events, "api"), 2);
+    }
+
+    #[test]
+    fn audio_trace_evidence_rejects_loss_and_reordered_times() {
+        let root = std::env::temp_dir().join(format!(
+            "client-trace-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join(TRACE_FILE);
+        let mut trace = json!({
+            "events": [{"elapsed_ns": 10, "call_started_ns": 9}, {"elapsed_ns": 20, "call_started_ns": null}],
+            "overwritten": 0, "clock_no_progress": 4, "feeder_no_progress": 6,
+            "clock_successful": 9, "clock_coalesced": 7
+        });
+        let mut recorder = TestRecorder {
+            events: Vec::new(),
+            fail: false,
+        };
+        std::fs::write(&path, serde_json::to_vec(&trace).unwrap()).unwrap();
+        assert!(record_audio_trace(&root, &mut recorder).is_ok());
+        assert!(recorder.events.iter().any(|event| event == "audio_trace"));
+        trace["overwritten"] = json!(1);
+        std::fs::write(&path, serde_json::to_vec(&trace).unwrap()).unwrap();
+        assert!(record_audio_trace(&root, &mut recorder)
+            .unwrap_err()
+            .to_string()
+            .contains("overwritten"));
+        trace["overwritten"] = json!(0);
+        trace["events"][1]["elapsed_ns"] = json!(5);
+        std::fs::write(&path, serde_json::to_vec(&trace).unwrap()).unwrap();
+        assert!(record_audio_trace(&root, &mut recorder)
+            .unwrap_err()
+            .to_string()
+            .contains("out of order"));
+        trace["events"][1]["elapsed_ns"] = json!(20);
+        trace["events"][1]["call_started_ns"] = json!("invalid");
+        std::fs::write(&path, serde_json::to_vec(&trace).unwrap()).unwrap();
+        assert!(record_audio_trace(&root, &mut recorder)
+            .unwrap_err()
+            .to_string()
+            .contains("invalid call timestamp"));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

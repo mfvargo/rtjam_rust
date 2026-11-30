@@ -312,7 +312,12 @@ pub fn persist(
     )?;
     let encoded = serde_json::to_vec(&index).map_err(io::Error::other)?;
     let raw = write_blob(output, "udp-index.json", &encoded)?;
-    journal.record("udp", "datagram_index", &json!({"raw": raw, "records": index.len(), "failure": report.failure.as_ref().map(ToString::to_string)}))
+    let received = report
+        .records
+        .iter()
+        .filter(|record| record.direction == Direction::Received)
+        .count();
+    journal.record("udp", "datagram_index", &json!({"raw": raw, "records": index.len(), "received": received, "sent": index.len() - received, "failure": report.failure.as_ref().map(ToString::to_string)}))
 }
 
 pub fn verify_pcm(bytes: &[u8], criteria: &StreamCriteria) -> Result<(), String> {

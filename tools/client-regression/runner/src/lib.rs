@@ -20,6 +20,7 @@ pub mod journal;
 pub mod lease;
 pub mod network_identity;
 pub mod peer_selftest;
+mod report;
 pub mod schedule;
 pub mod signal;
 mod stream_schedule;
@@ -79,6 +80,20 @@ pub struct Case {
     stream_probe: Option<client_stream::StreamProbe>,
     #[serde(default)]
     status_probe: Option<client_worker::StatusProbe>,
+    #[serde(default)]
+    instrumentation: Instrumentation,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Instrumentation {
+    audio_trace: bool,
+}
+
+impl Default for Instrumentation {
+    fn default() -> Self {
+        Self { audio_trace: true }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -1078,6 +1093,7 @@ mod tests {
         for (field, replacement) in [("schema_version", json!(2)), ("unknown", json!(true))] {
             assert!(case_with_change(DURATION, |case| case[field] = replacement).is_err());
         }
+
         assert!(
             case_with_change(DURATION, |case| case["schedule"]["arm"]["kind"] =
                 json!("shell"))
@@ -1100,6 +1116,23 @@ mod tests {
             case["artifact"]["manifest_sha256"] = json!("not-a-digest");
         })
         .is_err());
+    }
+
+    #[test]
+    fn audio_trace_mode_defaults_on_and_rejects_invalid_descriptors() {
+        let default = Case::from_json(DURATION.as_bytes()).unwrap();
+        assert!(default.instrumentation.audio_trace);
+        let disabled = case_with_change(DURATION, |case| {
+            case["instrumentation"] = json!({"audio_trace": false});
+        })
+        .unwrap();
+        assert!(!disabled.instrumentation.audio_trace);
+        for value in [
+            json!({"audio_trace": "false"}),
+            json!({"audio_trace": false, "unknown": true}),
+        ] {
+            assert!(case_with_change(DURATION, |case| case["instrumentation"] = value).is_err());
+        }
     }
 
     #[test]

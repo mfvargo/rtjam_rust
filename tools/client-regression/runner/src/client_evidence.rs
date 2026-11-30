@@ -5,6 +5,38 @@ pub(crate) fn validate_client_case_events(
     case: &Case,
     events: &[WorkerEvent],
 ) -> Result<(), &'static str> {
+    for event in events {
+        if matches!(
+            event.event_type.as_str(),
+            "fixture_event" | "websocket_wire" | "telemetry"
+        ) && event.details.get("source_monotonic_ns").is_some()
+        {
+            let source = event.details["source_monotonic_ns"]
+                .as_u64()
+                .ok_or("invalid source timestamp")?;
+            let received = event.details["received_monotonic_ns"]
+                .as_u64()
+                .ok_or("missing receipt timestamp")?;
+            if source > received || u128::from(received) > event.worker_monotonic_ns {
+                return Err("client event timestamps are out of order");
+            }
+        }
+    }
+    if !events.iter().any(|event| {
+        event.event_type == "audio_trace_mode"
+            && event.details["enabled"] == case.instrumentation.audio_trace
+    }) {
+        return Err("passed client worker lacks audio trace mode");
+    }
+    if case.instrumentation.audio_trace
+        && !events.iter().any(|event| {
+            event.event_type == "audio_trace"
+                && event.details["raw"]["id"] == "audio-timing.json"
+                && event.details["overwritten"] == 0
+        })
+    {
+        return Err("passed client worker lacks complete audio trace");
+    }
     let ordered = |kinds: &[&str]| {
         let mut next = 0;
         for event in events {

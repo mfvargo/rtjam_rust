@@ -213,6 +213,7 @@ pub fn execute_audio(case_path: &Path, output: &Path, phase: Phase) -> io::Resul
                     }),
                     _ => None,
                 },
+                disable_trace: false,
             },
             phase == Phase::CaseFixtureOpenObservation,
         );

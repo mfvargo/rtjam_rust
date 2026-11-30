@@ -941,6 +941,8 @@ fn run_mode(
     let mut pending_container: Option<(String, String)> = None;
     let mut audio_session: Option<HostAudioSession> = None;
     let mut uncertain_audio_intent = false;
+    let mut staged_identity = None;
+    let mut image_verified = false;
     let active = (|| -> Result<Outcome, Failure> {
         if network_probe && !client_probe {
             docker
@@ -988,15 +990,16 @@ fn run_mode(
             .map_err(|e| Failure::harness(e.to_string()))?;
         let (case_blob, manifest_blob, artifact_blob, runner_blob) =
             identity(&case, output, input, manifest, artifact)?;
+        staged_identity = Some(json!({
+            "case": case_blob, "manifest": manifest_blob, "artifact": artifact_blob,
+            "runner": runner_blob, "synthetic_process_only": !client_probe
+        }));
         docker
             .journal
             .record(
                 "runner",
                 "staged_identity",
-                &json!({
-                    "case": case_blob, "manifest": manifest_blob, "artifact": artifact_blob,
-                    "runner": runner_blob, "synthetic_process_only": !client_probe
-                }),
+                staged_identity.as_ref().expect("identity was just staged"),
             )
             .map_err(|e| Failure::harness(e.to_string()))?;
         let image = format!("sha256:{}", case.environment.image_sha256);
@@ -1017,6 +1020,7 @@ fn run_mode(
         if image_data[0]["Id"].as_str() != Some(image.as_str()) {
             return Err(Failure::blocked("Docker image identity mismatch"));
         }
+        image_verified = true;
         docker.journal.record("runner", "image_verified", &json!({"image": image, "os": image_data[0]["Os"], "architecture": image_data[0]["Architecture"]}))
             .map_err(|e| Failure::harness(e.to_string()))?;
         let suffix = SystemTime::now()
@@ -1384,6 +1388,22 @@ fn run_mode(
             serde_json::to_string(&cleanup)?
         )));
     }
+    if let Err(error) = crate::report::write(
+        output,
+        &case,
+        &digest(input),
+        &primary,
+        &cleanup,
+        staged_identity.as_ref(),
+        image_verified,
+    ) {
+        if primary.code == ResultCode::Passed {
+            primary.code = ResultCode::HarnessError;
+        }
+        primary
+            .reason
+            .push_str(&format!("; summary incomplete: {error}"));
+    }
     let summary = format!(
         "primary outcome: {}; cleanup: {}",
         serde_json::to_string(&primary)?,
@@ -1639,7 +1659,7 @@ mod tests {
             actor: "ws".into(),
             event_type: event_type.into(),
             details,
-            worker_monotonic_ns: 0,
+            worker_monotonic_ns: 100,
         };
         let status =
             Case::from_json(include_bytes!("../examples/client-metronome-status.json")).unwrap();
@@ -1648,6 +1668,7 @@ mod tests {
                 "telemetry",
                 json!({
                     "source_monotonic_ns": 10,
+                    "received_monotonic_ns": 11,
                     "message": {"speaker": "UnitChatRobot", "levelEvent": {"metronomeMute": true}}
                 }),
             ),
@@ -1655,6 +1676,7 @@ mod tests {
                 "fixture_event",
                 json!({
                     "source_monotonic_ns": 20,
+                    "received_monotonic_ns": 21,
                     "event": {"kind": "websocket_message_sent", "correlation_id": "metronome-unmute"}
                 }),
             ),
@@ -1662,6 +1684,7 @@ mod tests {
                 "telemetry",
                 json!({
                     "source_monotonic_ns": 30,
+                    "received_monotonic_ns": 31,
                     "message": {"speaker": "UnitChatRobot", "levelEvent": {"metronomeMute": false}}
                 }),
             ),
@@ -1674,7 +1697,15 @@ mod tests {
                 }),
             ),
         ];
+        events.push(event("audio_trace_mode", json!({"enabled": true})));
+        events.push(event(
+            "audio_trace",
+            json!({"raw": {"id": "audio-timing.json"}, "overwritten": 0}),
+        ));
         assert!(validate_client_case_events(&status, &events).is_ok());
+        events[2].details["received_monotonic_ns"] = json!(29);
+        assert!(validate_client_case_events(&status, &events).is_err());
+        events[2].details["received_monotonic_ns"] = json!(31);
         events[2].details["source_monotonic_ns"] = json!(15);
         assert!(validate_client_case_events(&status, &events).is_err());
         events[2].details["source_monotonic_ns"] = json!(30);
@@ -1694,7 +1725,21 @@ mod tests {
             "stream_verified",
         ];
         let mut events: Vec<_> = names.iter().map(|name| event(name, json!({}))).collect();
+        events.push(event("audio_trace_mode", json!({"enabled": true})));
+        events.push(event(
+            "audio_trace",
+            json!({"raw": {"id": "audio-timing.json"}, "overwritten": 0}),
+        ));
         assert!(validate_client_case_events(&interruption, &events).is_ok());
+        events.pop();
+        assert!(validate_client_case_events(&interruption, &events).is_err());
+        events.push(event(
+            "audio_trace",
+            json!({"raw": {"id": "audio-timing.json"}, "overwritten": 0}),
+        ));
+        events.last_mut().unwrap().details["overwritten"] = json!(1);
+        assert!(validate_client_case_events(&interruption, &events).is_err());
+        events.last_mut().unwrap().details["overwritten"] = json!(0);
         events.swap(2, 3);
         assert!(validate_client_case_events(&interruption, &events).is_err());
         events.swap(2, 3);

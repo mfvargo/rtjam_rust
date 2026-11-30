@@ -407,10 +407,12 @@ The additional experimental descriptors are:
 
 When present, `source_monotonic_ns` is measured by the producing fixture or
 peer relative to the worker's start and is used for source-order and signal
-window assertions. `first_packet_observed` instead records when the worker
-noticed the UDP count, not the first datagram's source time. The HTTP hold
-scheduler samples controller processing time when it observes an event; this
-is not separately retained as an exact queue-receipt timestamp.
+window assertions. Client HTTP and WebSocket observations, WebSocket wire and
+telemetry, and audio capture observations also record
+`received_monotonic_ns` immediately after the worker receives the event.
+Passing client imports check source <= receipt <= worker-record time for
+those timestamped event types. `first_packet_observed` instead records when
+the worker noticed the UDP count, not the first datagram's source time.
 `worker_monotonic_ns` is sampled at the beginning of transcript recording,
 after any preceding processing or blob write and before serialization and
 sync; it is not source or durable-persistence completion time. The
@@ -419,6 +421,41 @@ compared directly to worker timestamps. Passing worker imports require the
 case-specific ordered status, recovery or interruption evidence as well as the
 existing transcript and blob checks. This remains a small set of explicit
 scenario paths, not a generic JSON scenario interpreter.
+
+Client cases may set `instrumentation.audio_trace` to `false` to disable the
+optional audio timing trace; it defaults to `true`. Trace collection uses
+bounded in-memory buffers, not a file or network consumer on the streaming
+path. It aggregates zero-progress/EAGAIN counts and samples the first, then
+every eighth successful clock write, recording the total and coalesced counts
+and maximum gap between successful clock writes. Feeder successes and
+non-EAGAIN failures remain individual events. Sampled records query PCM state
+and delay, so trace-on still adds timing-sensitive ALSA calls; it is not
+overhead-free. Separate clock and fixture traces are merged by monotonic time,
+with a combined 16,384-event limit. Overwrites are counted and make the
+attempt a non-pass. The trace is serialized and synced after the audio stream
+stops. Passing trace-enabled client results require its bounded, hashed blob
+and zero-overwrite evidence; trace-off retains the functional observations.
+UDP indexes include received and sent record counts.
+
+The supervisor writes `summary.json` with case, artifact and image identities,
+primary outcome, cleanup and evidence locations, plus `failure.txt` for a
+failure or cleanup failure. Summary persistence errors prevent a pass and are
+reported in the terminal outcome. The summary precedes terminal journal
+commit, so consumers must use the `terminal_result` in `journal.jsonl` as the
+result authority; a summary alone does not establish a completed pass. If
+terminal journal persistence fails the command reports the error, and the
+summary may be incomplete or provisional.
+
+One paired trace-on/trace-off run of each of the five demonstrated cases on
+`genie1` passed with runner SHA-256
+`3d883e3a19fbb598c449144b346be86c42a87ddaf342e84498976ed2ae140cfc`
+and the same reference client, manifest and image identities listed below.
+Independent checks verified the same case-defined UDP/PCM, command and status
+predicates, referenced hashes and trace completeness. Traces contained
+3,017–5,958 events, with no overwrites. Each attempt verified cleanup, timer
+restoration and closed inspected Loopback PCMs. This establishes only that
+both modes met the declared functional thresholds in these observations, not
+an overhead bound or stability, dedicated-Pi or longevity qualification.
 
 One final `genie1` reference run of each new case and the original stream case
 passed with verified cleanup using runner SHA-256

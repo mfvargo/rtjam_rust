@@ -29,6 +29,10 @@ struct TestEnvironment {
 impl ClientEnvironment for TestEnvironment {
     type Control = SimulatedPcm;
 
+    fn audio_trace(&self, _: &Case) -> bool {
+        false
+    }
+
     fn start_audio(
         &mut self,
         _: &Case,

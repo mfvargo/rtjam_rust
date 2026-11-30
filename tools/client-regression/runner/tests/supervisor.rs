@@ -316,6 +316,11 @@ fn container_removal_failure_preserves_the_original_failure() {
         .as_str()
         .unwrap()
         .contains("startup failure"));
+    let summary: Value =
+        serde_json::from_slice(&fs::read(root.join("output/summary.json")).unwrap()).unwrap();
+    assert_eq!(summary["primary_outcome"]["code"], "harness_error");
+    assert_eq!(summary["cleanup"]["status"], "failed");
+    assert!(root.join("output/failure.txt").exists());
     let journal = fs::read_to_string(root.join("output/journal.jsonl")).unwrap();
     assert_eq!(
         journal
@@ -324,6 +329,40 @@ fn container_removal_failure_preserves_the_original_failure() {
             .count(),
         1
     );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn failed_summary_write_retains_primary_failure_and_cleanup() {
+    let root = temporary();
+    let image = "a".repeat(64);
+    let id = "b".repeat(64);
+    let script = format!(
+        "#!/bin/sh\n\
+         if [ \"$1\" = context ]; then printf 'test'; exit 0; fi\n\
+         if [ \"$1\" = image ]; then printf '[{{\"Id\":\"sha256:{image}\"}}]'; exit 0; fi\n\
+         if [ \"$1\" = create ]; then printf '{id}'; exit 0; fi\n\
+         if [ \"$1\" = container ] && [ \"$2\" = inspect ]; then printf '[{{\"Image\":\"sha256:{image}\",\"HostConfig\":{{\"NetworkMode\":\"none\",\"Privileged\":false,\"Devices\":null,\"CapDrop\":[\"ALL\"]}},\"Mounts\":[]}}]'; exit 0; fi\n\
+         if [ \"$1\" = cp ]; then exit 0; fi\n\
+         if [ \"$1\" = start ]; then /bin/mkdir '{root}/output/summary.json'; echo startup-failure >&2; exit 1; fi\n\
+         if [ \"$1\" = rm ]; then exit 0; fi\n\
+         if [ \"$1\" = container ] && [ \"$2\" = ls ]; then exit 0; fi\n\
+         exit 1\n",
+        root = root.display(),
+    );
+    let result = fake_run(&root, &image, &script, false);
+    let outcome = &result["result"]["outcome"];
+    assert_eq!(outcome["code"], "harness_error");
+    assert!(outcome["reason"]
+        .as_str()
+        .unwrap()
+        .contains("startup-failure"));
+    assert!(outcome["reason"]
+        .as_str()
+        .unwrap()
+        .contains("summary incomplete"));
+    assert_eq!(result["result"]["cleanup"]["status"], "verified");
+    assert!(root.join("output/failure.txt").exists());
     fs::remove_dir_all(root).unwrap();
 }
 

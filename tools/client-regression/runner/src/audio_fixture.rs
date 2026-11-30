@@ -21,7 +21,7 @@ const BLOCK: usize = 128;
 const POLL: Duration = Duration::from_millis(1);
 const CAPTURE_FILE: &str = "audio-capture.pcm";
 pub const TRACE_FILE: &str = "audio-timing.json";
-const TRACE_LIMIT: usize = 16384;
+pub(crate) const TRACE_LIMIT: usize = 16384;
 
 #[derive(Clone, Copy)]
 pub struct StudyOptions {
@@ -39,6 +39,7 @@ pub struct ProbeOptions {
     pub separate_clock: bool,
     pub delay_during_setup: bool,
     pub study: Option<StudyOptions>,
+    pub disable_trace: bool,
 }
 
 #[derive(Serialize)]
@@ -59,6 +60,11 @@ struct TraceEvent {
 struct Trace {
     events: VecDeque<TraceEvent>,
     overwritten: u64,
+    clock_no_progress: u64,
+    feeder_no_progress: u64,
+    clock_successful: u64,
+    clock_coalesced: u64,
+    clock_max_gap_ns: u128,
     #[serde(skip)]
     origin: Instant,
     #[serde(skip)]
@@ -72,6 +78,11 @@ impl Trace {
         Self {
             events: VecDeque::with_capacity(TRACE_LIMIT),
             overwritten: 0,
+            clock_no_progress: 0,
+            feeder_no_progress: 0,
+            clock_successful: 0,
+            clock_coalesced: 0,
+            clock_max_gap_ns: 0,
             origin: Instant::now(),
             clock_success: None,
             feeder_success: None,
@@ -108,6 +119,16 @@ impl Trace {
         result: &Result<usize, alsa::Error>,
         started: Instant,
     ) {
+        if matches!(result, Ok(0)) || matches!(result, Err(error) if error.errno() == libc::EAGAIN)
+        {
+            let count = if operation == "clock_write" {
+                &mut self.clock_no_progress
+            } else {
+                &mut self.feeder_no_progress
+            };
+            *count += 1;
+            return;
+        }
         let now = Instant::now();
         let last = if operation == "clock_write" {
             &mut self.clock_success
@@ -117,6 +138,14 @@ impl Trace {
         let gap = last.map(|at| now.duration_since(at).as_nanos());
         if matches!(result, Ok(frames) if *frames > 0) {
             *last = Some(now);
+            if operation == "clock_write" {
+                self.clock_successful += 1;
+                self.clock_max_gap_ns = self.clock_max_gap_ns.max(gap.unwrap_or(0));
+                if (self.clock_successful - 1) % 8 != 0 {
+                    self.clock_coalesced += 1;
+                    return;
+                }
+            }
         }
         let delay = pcm.delay();
         let state = match pcm.state() {
@@ -154,6 +183,11 @@ impl Trace {
 
     fn merge(&mut self, other: Trace) {
         self.overwritten += other.overwritten;
+        self.clock_no_progress += other.clock_no_progress;
+        self.feeder_no_progress += other.feeder_no_progress;
+        self.clock_successful += other.clock_successful;
+        self.clock_coalesced += other.clock_coalesced;
+        self.clock_max_gap_ns = self.clock_max_gap_ns.max(other.clock_max_gap_ns);
         self.events.extend(other.events);
         self.events
             .make_contiguous()
@@ -349,7 +383,9 @@ impl AudioFixture {
         let worker = thread::Builder::new()
             .name("rtjam-case-audio".into())
             .spawn(move || {
-                let mut trace = probe.map(|_| Trace::new());
+                let mut trace = probe
+                    .filter(|options| !options.disable_trace)
+                    .map(|_| Trace::new());
                 let result = run(
                     spec,
                     output.clone(),
@@ -368,6 +404,16 @@ impl AudioFixture {
                         let recorded = serde_json::to_vec(&trace)
                             .map_err(io::Error::other)
                             .and_then(|bytes| write_blob(&output, TRACE_FILE, &bytes).map(|_| ()));
+                        let recorded = recorded.and_then(|()| {
+                            if trace.overwritten != 0 {
+                                Err(io::Error::other(format!(
+                                    "audio trace incomplete: {} events overwritten",
+                                    trace.overwritten
+                                )))
+                            } else {
+                                Ok(())
+                            }
+                        });
                         match (result, recorded) {
                             (result, Ok(())) => result,
                             (Ok(()), Err(error)) => {
@@ -678,6 +724,7 @@ fn run(
     }
     drop(clock_io);
     if options.separate_clock {
+        let trace_enabled = trace.is_some();
         let origin = trace
             .as_ref()
             .map(|trace| trace.origin)
@@ -688,8 +735,11 @@ fn run(
         let worker = thread::Builder::new()
             .name("rtjam-probe-clock".into())
             .spawn(move || {
-                let mut clock_trace = Trace::new();
-                clock_trace.origin = origin;
+                let mut clock_trace = trace_enabled.then(|| {
+                    let mut trace = Trace::new();
+                    trace.origin = origin;
+                    trace
+                });
                 let result = (|| {
                     let io = clock.io_i16().map_err(io::Error::other)?;
                     while !worker_stop.load(Ordering::Acquire) {
@@ -698,7 +748,9 @@ fn run(
                         }
                         let started = Instant::now();
                         let write = io.writei(&silence);
-                        clock_trace.pcm("clock_write", &clock, &write, started);
+                        if let Some(trace) = &mut clock_trace {
+                            trace.pcm("clock_write", &clock, &write, started);
+                        }
                         match write {
                             Ok(0) => thread::sleep(POLL),
                             Ok(_) => {}
@@ -713,7 +765,9 @@ fn run(
                 if let Err(error) = &result {
                     let _ = failure_tx.send(error.to_string());
                 }
-                clock_trace.mark("clock_worker_stopped");
+                if let Some(trace) = &mut clock_trace {
+                    trace.mark("clock_worker_stopped");
+                }
                 (result, clock_trace)
             })?;
         let result = run_stream(
@@ -739,7 +793,7 @@ fn run(
             .map_err(|_| io::Error::other("clock worker panicked"));
         let clock_result = match joined {
             Ok((result, clock_trace)) => {
-                if let Some(trace) = trace {
+                if let (Some(trace), Some(clock_trace)) = (trace, clock_trace) {
                     trace.merge(clock_trace);
                 }
                 result

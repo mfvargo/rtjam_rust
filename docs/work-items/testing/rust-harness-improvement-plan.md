@@ -1,0 +1,295 @@
+# Rust client harness improvement plan
+
+## Status and purpose
+
+**Planned:** refine the working case-driven Docker harness before expanding it
+into a broad client regression suite. The current runner has demonstrated a
+narrow, real-client functional slice: local registration and WebSocket control,
+virtual ALSA input/output, deterministic UDP observation and injection, remote
+playback, mute response, status capture, retained evidence and cleanup.
+
+This plan is the follow-on to the completed first streaming slice. It is
+intentionally not a rewrite proposal. The existing slice is the behavioral
+baseline; improvements must preserve its externally demonstrated behavior and
+should be driven by several additional cases rather than abstraction guesses.
+
+The plan separates two goals:
+
+- **Functional harness:** provide the simplest controlled environment needed to
+  run externally described cases and report trustworthy pass, failure, blocked
+  and cleanup outcomes. This is the immediate goal.
+- **Longevity platform:** run for many minutes or hours and characterize
+  continuity, resource drift, clock behavior and long-run stability. This is
+  deferred until the functional suite is usable and broad enough to justify
+  the investment.
+
+The harness is not intended to become a general diagnostics engine. It should
+capture the raw observations, timing, resource state and failure context that
+an agent or operator needs to troubleshoot. Interpretation and deeper
+diagnostic experiments should remain case-specific or external.
+
+## Decisions and boundaries
+
+- Keep Docker as the primary execution model. Final functional passes may run
+  on a dedicated Raspberry Pi used only as the Docker host. That removes
+  unrelated hardware contention and provides more representative hardware
+  timing without requiring the harness to emulate every Pi detail.
+- Keep the case description external and JSON-driven. Cases should declare
+  actors, fixtures, stimuli, schedules, evidence and pass/fail criteria.
+  Implement a new Rust seam only when an actual case needs it.
+- Keep independent peers and oracles outside product code. Do not import
+  candidate codecs, command enums, serializers, DSP or expected-output helpers
+  into the oracle.
+- Keep error tolerance in the case criterion that owns the behavior. A full
+  suite pass means every required case passes its declared criteria; there is
+  no separate undocumented "acceptable release degradation" rule.
+- Treat startup delay and startup-only discontinuities separately from
+  steady-state continuity. The functional suite may accept declared startup
+  behavior; longevity cases will later define their own duration and
+  continuity criteria.
+- Prefer bounded, useful instrumentation over instrumentation for its own sake.
+  Instrumentation must not block an audio worker, perform synchronous heavy I/O
+  on a timing-sensitive path, or silently change the behavior being measured.
+- Preserve failed evidence as the primary troubleshooting artifact. Successful
+  runs need only a compact summary, identities, case/attempt number and a link
+  to the source revision or CI check unless a case explicitly requires more.
+
+## Ordered implementation sequence
+
+### 1. Harden failure cleanup and evidence before adding breadth
+
+**Purpose:** ensure failures leave enough trustworthy evidence and do not
+silently skip peer shutdown, container removal or host recovery.
+
+Address the known control-flow risks in the client worker and supervisor:
+
+- Make UDP, WebSocket, HTTP, audio and client shutdown/reporting unconditional
+  for every acquired resource.
+- Preserve the primary client result while recording secondary evidence and
+  cleanup failures.
+- Keep host cleanup independent from the ability to write a journal record.
+  Never restore host audio state before container absence is established.
+- Make evidence completeness explicit, not only blob checksum-validity.
+- Retain recovery intent when ownership or cleanup is uncertain.
+
+**Done when:**
+
+- Offline tests force early client exit, missing status, peer failure, capture
+  failure, evidence-write failure and journal-write failure.
+- UDP reports are persisted or an explicit evidence-incomplete outcome is
+  recorded; a peer is never treated as joined and stopped without verification.
+- Container removal is attempted whenever safe even if an earlier report fails.
+- Host timer restoration is attempted only after confirmed container absence;
+  otherwise recovery state remains actionable.
+- A pass cannot be imported without the required transcript, result and
+  evidence for that case.
+- Existing successful fixture and real-client behavior is unchanged.
+
+### 2. Add a small set of broad functional cases
+
+**Purpose:** use real requirements to reveal reusable seams before refactoring.
+Do not build a generic scenario framework first.
+
+Add a deliberately small cross-section of cases, each externally described in
+JSON and each with one primary behavior:
+
+1. The existing short streaming/mute smoke case.
+2. The same room flow with an unmute or opposite-channel control to prove
+   selective command behavior and recovery.
+3. A remote-packet interruption or malformed/duplicate/reordered packet case
+   with an explicit expected client outcome.
+4. A control-plane failure case, such as a held, refused or malformed
+   registration/ping response.
+5. A WebSocket command/status case that exercises a second supported command
+   family and verifies an observable effect.
+6. A lifecycle case covering clean stop and one bounded failure/teardown path.
+
+The exact set may be adjusted after reading the existing handoffs. Do not
+claim broad command or fault coverage merely because a fixture can send bytes.
+
+**Done when:**
+
+- At least four additional cases beyond the current hold/stream examples run
+  through the real external interfaces or are explicitly reported blocked.
+- Each case has a JSON descriptor, independent expected criteria, bounded
+  deadlines and named evidence.
+- The cases expose at least two repeated orchestration patterns and one
+  meaningful difference; those observations are recorded before refactoring.
+- Harness self-tests include deliberate command, packet, status, ordering,
+  missing-evidence and cleanup corruption controls.
+- Every case has a reference result and a clear statement of what it does not
+  establish.
+
+### 3. Refactor around demonstrated seams
+
+**Purpose:** reduce discovery-mode coupling only where the new cases show it
+is real, while keeping the runner simple.
+
+Review the cases from Step 2 and separate, as justified:
+
+- descriptor parsing and capability validation;
+- resource acquisition and lifecycle ownership;
+- fixture protocol adapters;
+- scenario scheduling and event correlation;
+- observation collection and timestamp semantics;
+- independent case oracles;
+- evidence persistence and result assembly;
+- Docker/host supervision and recovery.
+
+Prefer small typed interfaces and named execution modes over a large
+plugin/strategy system. Keep scenario-specific assertions in a case oracle or
+case-owned module rather than embedding every possible command in the
+supervisor. Reuse fixture lifecycle and evidence primitives, not assumptions
+about one stream shape.
+
+**Done when:**
+
+- The short stream case and the added cases run without duplicated lifecycle
+  code or broad mode-flag branching that obscures ownership.
+- Source-event, controller-receipt and persistence timestamps have distinct
+  documented meanings where they affect assertions.
+- Unit tests can exercise scheduling and oracles with recorded observations,
+  without Docker or ALSA.
+- Failure classification remains stable: behavior mismatch, case timeout,
+  harness error, blocked prerequisite and cleanup failure are distinct.
+- No new abstraction exists solely for hypothetical future cases.
+- The reference stream case is rerun after refactoring and produces equivalent
+  predicates and evidence.
+
+### 4. Add targeted, bounded instrumentation
+
+**Purpose:** make failures consumable by an agent without turning the harness
+into a diagnostics product.
+
+Capture only information needed to reconstruct a case:
+
+- case/attempt/artifact/image identities;
+- event timelines with source and receipt times;
+- fixture requests, responses, commands and raw protocol bytes;
+- negotiated PCM parameters and capture windows;
+- packet counts, sequence gaps, malformed/overflow counts and peer failures;
+- process exit state, bounded stdout/stderr and resource ownership snapshots;
+- cleanup actions and recovery intent.
+
+Use bounded in-memory queues or append-only evidence workers where timing is
+sensitive. Count dropped events and make incomplete evidence a non-pass.
+Provide a compact machine-readable summary and a human-readable failure
+summary. Do not add product instrumentation merely to make the harness work.
+
+**Done when:**
+
+- An agent can identify the first failing predicate, relevant timeline,
+  artifact/case identity, raw evidence and cleanup state from the output alone.
+- Audio-path collection does not synchronously wait on a file or network
+  consumer.
+- Overflow, dropped records, truncated logs and persistence failures are
+  explicit.
+- Focused tests cover bounded overflow and timestamp ordering.
+- Instrumentation-on versus instrumentation-off behavior is equivalent for the
+  functional cases within declared measurement limits.
+
+### 5. Establish the functional reference suite
+
+**Purpose:** turn the demonstrated slice into a useful harness for refactoring
+and feature work, without pretending it is already a release gate.
+
+Freeze the unchanged reference artifact and case expectations. Resolve
+artifact-specific identity fields separately from behavior that must remain
+identical. Run enough clean reference repetitions to identify unstable cases,
+but do not use retry-until-green as a pass policy.
+
+Store successful results as compact summaries containing case ID, attempt ID,
+artifact/image/runner identities, outcome, measured criteria and cleanup
+status. Store failures in a dedicated ignored run directory with raw evidence,
+logs, manifests and the verifier. Retain the newest three failures per case
+by script, with explicit pruning and no deletion of an active run. Keep the
+image build recipe and digest durable; do not put large mutable image layers
+or raw successes in Git.
+
+The preferred storage arrangement is:
+
+- repository: case JSON, verifier code, schemas and documented provenance;
+- CI/artifact storage or a dedicated host cache: pinned image/export and
+  reference artifact, addressed by digest;
+- ignored local/CI run root: per-attempt outputs and failures;
+- summary/check metadata: compact successful result and source/CI identity.
+
+**Done when:**
+
+- The functional cases pass on the unchanged reference from clean environments
+  with recorded identities and cleanup.
+- A deliberate command-ID, packet, channel, mute, status, file-effect or
+  missing-retry corruption is rejected.
+- A failed run preserves enough information for an independent agent to
+  diagnose it without the original interactive session.
+- Failure retention/pruning is bounded and tested.
+- A candidate can be run with the same JSON stimuli without candidate code
+  generating expected output.
+
+### 6. Run final functional passes on the dedicated Raspberry Pi host
+
+**Purpose:** validate the functional suite on representative hardware timing
+after the environment and cases are stable.
+
+Use a Pi dedicated exclusively to Docker test hosting. Record OS, kernel,
+Docker, architecture, audio cards, timer configuration, image digest and
+artifact identities. Do not mix this work with longevity claims.
+
+**Done when:**
+
+- All required functional cases run on the dedicated host with no unrelated
+  hardware users.
+- Results distinguish a functional behavior failure from a host/preflight
+  failure and include the host manifest.
+- Cleanup leaves no owned container, active recovery intent, timer mutation or
+  open test PCM.
+- Reference behavior is characterized on the Pi before candidate comparison.
+- Any x86-versus-Pi difference is recorded as a declared environment boundary,
+  not hidden by relaxed assertions.
+
+### 7. Defer the longevity platform
+
+**Purpose:** avoid making the functional harness unnecessarily complex before
+it can reliably run useful cases.
+
+After the functional suite is stable, add a separate longevity mode or case
+family for multi-minute/hour observations. It may require chunked evidence,
+independently paced remote audio, nonrepeating counters, resource/clock
+sampling, reconnect scenarios and stronger continuity criteria. Its criteria
+belong in its JSON cases; they are not implicit requirements for every
+functional case.
+
+**Done when:**
+
+- Longevity cases have explicit duration, continuity, resource and error
+  tolerances.
+- Startup and steady-state windows are reported separately.
+- Evidence remains bounded and incomplete long runs cannot pass.
+- Reference stability and host conditions are characterized before candidate
+  comparison.
+- Longevity failures do not force diagnostic complexity into ordinary
+  functional cases.
+
+## Completion boundary
+
+The improvement plan is complete for the initial harness when:
+
+1. failure cleanup and evidence integrity are trustworthy;
+2. a handful of broad JSON cases exercise repeated and distinct patterns;
+3. refactoring has produced clean, tested separation based on those cases;
+4. instrumentation is bounded and agent-consumable;
+5. the unchanged reference passes the functional suite with compact summaries
+   and durable failure artifacts;
+6. the dedicated Pi functional pass is complete or explicitly blocked.
+
+At that point the harness is a viable functional platform and a reasonable
+base for candidate/refactoring comparisons. Longevity testing remains a
+separate follow-on effort, not an unfinished prerequisite hidden inside the
+functional completion claim.
+
+## Related authority
+
+- [Runner current state](../../architecture/client-regression-runner.md)
+- [Environment controller](rust-environment-controller.md)
+- [Suite implementation plan](client-suite-implementation.md)
+- [Coverage map](client-regression-coverage.md)

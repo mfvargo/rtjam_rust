@@ -4,6 +4,8 @@ use crate::{
 };
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Component, Path};
 
 #[derive(Debug, Deserialize)]
@@ -93,6 +95,48 @@ struct Audio {
 }
 
 impl Case {
+    /// Resolve a validated client's configured fixture endpoints for a future worker.
+    pub fn client_launch(
+        &self,
+        endpoints: &HashMap<String, SocketAddr>,
+    ) -> io::Result<crate::client_actor::ClientLaunch> {
+        let mut clients = self.actors.iter().filter_map(|actor| {
+            if matches!(actor.implementation, Implementation::RtjamSound { .. }) {
+                actor.client.as_ref().map(|settings| (actor, settings))
+            } else {
+                None
+            }
+        });
+        let (actor, client) = clients
+            .next()
+            .ok_or_else(|| io::Error::other("case has no rtjam client"))?;
+        if clients.next().is_some() {
+            return Err(io::Error::other("case has multiple rtjam clients"));
+        }
+        let address = |reference: &EndpointRef| -> io::Result<SocketAddr> {
+            let address = *endpoints.get(&reference.actor).ok_or_else(|| {
+                io::Error::other(format!("endpoint {} is not bound", reference.actor))
+            })?;
+            if address.ip() != IpAddr::V4(Ipv4Addr::LOCALHOST) || address.port() == 0 {
+                return Err(io::Error::other(
+                    "client endpoints must be bound IPv4 loopback",
+                ));
+            }
+            Ok(address)
+        };
+        let api = address(&client.api)?;
+        let websocket = address(&client.websocket)?;
+        Ok(crate::client_actor::ClientLaunch {
+            actor: actor.id.clone(),
+            working_directory: client.working_directory.clone(),
+            api_url: format!("http://{api}{}", client.api_base_path),
+            websocket_url: format!("ws://{websocket}{}", client.websocket_path),
+            no_loopback: client.no_loopback,
+            capture: client.audio.capture.clone(),
+            playback: client.audio.playback.clone(),
+        })
+    }
+
     pub(super) fn validate_actors(
         &self,
         capabilities: &HashSet<Capability>,
@@ -388,7 +432,7 @@ impl Case {
             })
     }
 
-    pub(super) fn websocket_depends_on_held_registration(
+    pub(super) fn websocket_depends_on_held_response(
         &self,
         event: &Event,
         http_actor: &str,
@@ -403,8 +447,21 @@ impl Case {
             {
                 return false;
             }
-            matches!(self.fixture(http_actor), Ok(Fixture::Http { request, .. })
-                if request.path == format!("{}jamUnit", client.api_base_path))
+            let crate::Action::HoldHttpResponse { request_id, .. } = &self.schedule.arm;
+            matches!(self.fixture(http_actor),
+            Ok(Fixture::Http { request_id: initial_id, request, subsequent, .. })
+            if {
+                let registration = format!("{}jamUnit", client.api_base_path);
+                let initial_id = initial_id.as_deref().unwrap_or(request_id);
+                let held_index = std::iter::once(initial_id)
+                    .chain(subsequent.iter().map(|exchange| exchange.request_id.as_str()))
+                    .position(|id| id == request_id);
+                let registration_index = std::iter::once(request.path.as_str())
+                    .chain(subsequent.iter().map(|exchange| exchange.request.path.as_str()))
+                    .position(|path| path == registration);
+                matches!((held_index, registration_index),
+                    (Some(held), Some(registration)) if registration >= held)
+            })
         })
     }
 }

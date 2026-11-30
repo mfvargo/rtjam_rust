@@ -83,7 +83,14 @@ startup/scenario/observation/teardown budgets in milliseconds. SHA-256 fields
 are lowercase 64-character hexadecimal strings. The fixture-side `request_id`
 is a scripted exchange label, not a requirement that the client sends it.
 HTTP port `0` denotes a dynamically allocated port; nonzero ports are
-declarations only.
+declarations only. An HTTP fixture may declare up to 63 ordered `subsequent`
+exchanges, each with a unique `request_id`, request and response. Its initial
+exchange may also specify a `request_id`; when omitted it defaults to the
+hold's ID. The hold names exactly one scripted exchange, including a later
+exchange when the initial ID is explicit. Other exchanges are answered
+immediately. The fixture adapter correlates each request and response with its
+own ID; the existing case executor does not yet run sequences, so cases
+declaring them remain blocked.
 
 Optional named actors declare a role and implementation identity, readiness,
 local endpoints and connections. An `rtjam_sound` actor uses the case's
@@ -98,6 +105,17 @@ namespace remains unimplemented; `--network none` alone does not provide it.
 Only one `rtjam_sound` actor is allowed in this loopback-only namespace because
 the product binds UDP port `9991`.
 
+[client_actor.rs](../../tools/client-regression/runner/src/client_actor.rs)
+provides a preliminary client-launch primitive: given fixture addresses resolved
+from a validated case, it writes case-owned `settings.json`, selects the
+declared ALSA devices, and starts a process with bounded stdout/stderr capture
+and process-group cleanup. Its caller must first verify the artifact and
+establish container isolation; process-group cleanup alone does not prove that
+the whole container or escaped descendants are gone. This primitive is tested
+with a synthetic executable but is **not wired into the Docker worker**. It does
+not yet provision the synthetic MAC, establish observed client readiness,
+record process evidence in the case journal, or execute a real-client case.
+
 An audio fixture names feeder/recorder endpoints on the opposite sides of the
 client's PCM pair, a capture ID and frame count, and a continuous sequence
 input with an initial frame index. `audio_ready` means the fixture is armed;
@@ -108,6 +126,12 @@ are not implemented. The example input pattern is periodic and inherits the
 8192-frame limitation.
 
 WebSocket fixtures declare a local port, path and literal message scripts.
+Incoming messages may set `body_match: "json"` to compare parsed JSON values
+without depending on object key order; the default is exact text. The
+[WebSocket adapter](../../tools/client-regression/runner/src/websocket_fixture.rs)
+maps a single client's connection and scripted messages to case events and
+exposes raw TCP chunks. It rejects scripts naming multiple peer actors and is
+not yet connected to the case worker.
 Connection and message events name the observing actor, a correlation label
 and `peer_actor`; a message label must match the declared direction and peer.
 For other actors, local endpoint declarations and connection references
@@ -122,8 +146,9 @@ readiness may refer to a different observer, such as the API fixture seeing a
 client request. The eventual supervisor must allow actor readiness to progress
 alongside the armed schedule, rather than wait for a post-release event before
 releasing the response. The validator rejects the direct circular case where
-the client must connect to its WebSocket before its held registration
-response is released; it does not prove arbitrary cross-actor causality.
+the client must connect to its WebSocket before its registration response is
+available, including when registration follows an earlier held exchange. It
+does not prove arbitrary cross-actor causality.
 
 The `elapsed` release declares a hold duration and allowed tolerance; the
 `observed_event` release declares an exact actor/event/correlation match,
@@ -184,9 +209,9 @@ starts all three, exercises them with synthetic local clients, records a single
 runner journal and hashed raw evidence, and verifies peer shutdown. Its
 terminal result is scoped to the synthetic check, not client parity.
 
-These are library interfaces, not case-driven WebSocket or UDP execution.
-HTTP case fixtures still describe only one held request, although the peer
-library can script multiple requests. The current WebSocket peer does not
+These are library and adapter interfaces, not case-driven WebSocket or UDP
+execution. HTTP cases can describe subsequent exchanges, but the case worker
+does not execute them yet. The current WebSocket peer does not
 implement multiple simultaneous clients, reconnect, or the planned correlated
 multi-actor event example. The example's separate peer and client connections
 therefore require additional integration. UDP cases and client port `9991`

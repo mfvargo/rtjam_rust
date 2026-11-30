@@ -249,7 +249,7 @@ unexpected traffic, raw wire observations and teardown. The runner's
 one journal and hashed evidence; see the
 [current-state contract](../../architecture/client-regression-runner.md#synthetic-client-facing-peer-interfaces).
 This is not a real-client run or the full T04/T06 inventories. WebSocket and
-UDP are not yet case-driven, HTTP case declarations remain single-request,
+UDP are not yet case-driven, HTTP case sequences are not yet executed,
 and the event example's separate client and peer connections need the later
 multi-connection extension before that example can execute. Keep those
 capabilities blocked until their actual runner integration exists.
@@ -266,6 +266,25 @@ capabilities blocked until their actual runner integration exists.
   readiness, capture actual request/response, process and audio evidence, and
   tear down the client, peers, clock and resources. Missing capabilities,
   unexpected behavior and cleanup failures have distinct, truthful outcomes.
+
+**Progress, not complete:** A case-derived client launch primitive now writes
+the local settings and ALSA arguments and supervises a process group with
+bounded log capture. HTTP case declarations and their adapter now support the
+registration followed by a correlated ping; a single-connection WebSocket
+adapter translates independently specified room messages and raw wire chunks.
+The HTTP adapter also supports holding a later scripted exchange, while an
+earlier registration completes; validation rejects a WebSocket release trigger
+when registration is at or after the held exchange. This permits a separate
+single-client event-case design without using a synthetic continue event; it
+does not implement the existing multi-connection example or execute sequences.
+Synthetic tests exercise these primitives; no real client has been launched
+through the runner. Remaining work is to
+provision and verify the declared synthetic MAC in the isolated container,
+wire the verified artifact and client process into the worker and journal,
+integrate case-driven audio workers and peer events with the scheduler, and
+verify whole-container cleanup. The planned event example also needs its
+multi-connection WebSocket peer. Keep real-client, audio and WebSocket case
+capabilities blocked until these paths are executable and verified.
 
 ### 8. Execute and replay the E06 cases on the host (E06)
 

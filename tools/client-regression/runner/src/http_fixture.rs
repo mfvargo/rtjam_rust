@@ -28,7 +28,6 @@ pub enum FixtureEvent {
 pub struct HttpFixture {
     peer: HttpPeer,
     actor: String,
-    request_id: String,
 }
 
 impl HttpFixture {
@@ -40,8 +39,10 @@ impl HttpFixture {
             .map_err(|error| io::Error::other(error.to_string()))?;
         let Fixture::Http {
             port,
+            request_id: initial_id,
             request,
             response,
+            subsequent,
             ..
         } = fixture
         else {
@@ -53,29 +54,44 @@ impl HttpFixture {
             .checked_add(case.deadlines_ms.scenario)
             .and_then(|total| total.checked_add(case.deadlines_ms.observation))
             .ok_or_else(|| io::Error::other("fixture deadline overflow"))?;
-        let peer = HttpPeer::start_script(
-            *port,
-            vec![HttpStep {
-                request: HttpScript {
-                    request_id: request_id.clone(),
-                    method: request.method.clone(),
-                    path: request.path.clone(),
-                    body: request.body.as_bytes().to_vec(),
-                    response_status: response.status,
-                    response_body: response.body.as_bytes().to_vec(),
-                    deadline: Duration::from_millis(deadline),
-                },
-                body_match: match request.body_match {
-                    HttpBodyMatch::Exact => rtjam_regression_peer::HttpBodyMatch::Exact,
-                    HttpBodyMatch::Json => rtjam_regression_peer::HttpBodyMatch::Json,
-                },
-                hold: true,
-            }],
-        )?;
+        let step = |request_id: &str,
+                    request: &crate::HttpRequest,
+                    response: &crate::HttpResponse,
+                    hold| HttpStep {
+            request: HttpScript {
+                request_id: request_id.to_owned(),
+                method: request.method.clone(),
+                path: request.path.clone(),
+                body: request.body.as_bytes().to_vec(),
+                response_status: response.status,
+                response_body: response.body.as_bytes().to_vec(),
+                deadline: Duration::from_millis(deadline),
+            },
+            body_match: match request.body_match {
+                HttpBodyMatch::Exact => rtjam_regression_peer::HttpBodyMatch::Exact,
+                HttpBodyMatch::Json => rtjam_regression_peer::HttpBodyMatch::Json,
+            },
+            hold,
+        };
+        let initial_id = initial_id.as_deref().unwrap_or(request_id);
+        let mut steps = vec![step(
+            initial_id,
+            request,
+            response,
+            initial_id == request_id,
+        )];
+        steps.extend(subsequent.iter().map(|exchange| {
+            step(
+                &exchange.request_id,
+                &exchange.request,
+                &exchange.response,
+                exchange.request_id == *request_id,
+            )
+        }));
+        let peer = HttpPeer::start_script(*port, steps)?;
         Ok(Self {
             peer,
             actor: actor.clone(),
-            request_id: request_id.clone(),
         })
     }
 
@@ -86,9 +102,13 @@ impl HttpFixture {
     pub fn recv_timeout(&self, timeout: Duration) -> Result<FixtureEvent, RecvTimeoutError> {
         let observation = match self.peer.recv_timeout(timeout)? {
             PeerEvent::Ready { at, .. } => self.event(EventKind::HttpReady, None, at, None),
-            PeerEvent::RequestReceived { raw, at, .. } => self.event(
+            PeerEvent::RequestReceived {
+                request_id,
+                raw,
+                at,
+            } => self.event(
                 EventKind::HttpRequestReceived,
-                Some(self.request_id.clone()),
+                Some(request_id),
                 at,
                 Some(raw),
             ),
@@ -342,5 +362,141 @@ mod tests {
         let mut response = Vec::new();
         client.read_to_end(&mut response).unwrap();
         assert!(response.is_empty());
+    }
+
+    #[test]
+    fn adapter_correlates_registration_and_subsequent_ping() {
+        let case =
+            Case::from_json(include_bytes!("../examples/client-duration-hold.json")).unwrap();
+        let fixture = HttpFixture::from_case(&case).unwrap();
+        observation(&fixture);
+        let Fixture::Http {
+            request,
+            subsequent,
+            ..
+        } = case.fixture("api").unwrap()
+        else {
+            panic!("missing HTTP fixture")
+        };
+        let connect = |request: &crate::HttpRequest| {
+            let mut socket = TcpStream::connect(fixture.address()).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            write!(
+                socket,
+                "{} {} HTTP/1.1\r\nContent-Length: {}\r\n\r\n{}",
+                request.method,
+                request.path,
+                request.body.len(),
+                request.body
+            )
+            .unwrap();
+            socket
+        };
+        let mut registration = connect(request);
+        assert_eq!(
+            observation(&fixture).event.correlation_id.as_deref(),
+            Some("registration-1")
+        );
+        assert_eq!(
+            observation(&fixture).event.kind,
+            EventKind::HttpResponseHeld
+        );
+        fixture.release().unwrap();
+        assert_eq!(
+            observation(&fixture).event.correlation_id.as_deref(),
+            Some("registration-1")
+        );
+        let mut response = Vec::new();
+        registration.read_to_end(&mut response).unwrap();
+        let mut ping = connect(&subsequent[0].request);
+        let request = observation(&fixture);
+        assert_eq!(request.event.kind, EventKind::HttpRequestReceived);
+        assert_eq!(request.event.correlation_id.as_deref(), Some("ping-1"));
+        assert!(request
+            .raw
+            .unwrap()
+            .ends_with(subsequent[0].request.body.as_bytes()));
+        let response = observation(&fixture);
+        assert_eq!(response.event.kind, EventKind::HttpResponseReleased);
+        assert_eq!(response.event.correlation_id.as_deref(), Some("ping-1"));
+        let mut raw = Vec::new();
+        ping.read_to_end(&mut raw).unwrap();
+        assert_eq!(response.raw.unwrap(), raw);
+        assert!(matches!(
+            fixture.shutdown(Duration::from_secs(1)).unwrap(),
+            PeerExit::Completed
+        ));
+    }
+
+    #[test]
+    fn adapter_can_hold_a_later_exchange_without_holding_registration() {
+        let mut data: Value =
+            serde_json::from_str(include_str!("../examples/client-duration-hold.json")).unwrap();
+        data["fixtures"][0]["request_id"] = "registration-1".into();
+        data["schedule"]["arm"]["request_id"] = "ping-1".into();
+        let case = Case::from_json(&serde_json::to_vec(&data).unwrap()).unwrap();
+        let fixture = HttpFixture::from_case(&case).unwrap();
+        observation(&fixture);
+        let Fixture::Http {
+            request,
+            subsequent,
+            ..
+        } = case.fixture("api").unwrap()
+        else {
+            panic!("missing HTTP fixture")
+        };
+        let connect = |request: &crate::HttpRequest| {
+            let mut socket = TcpStream::connect(fixture.address()).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            write!(
+                socket,
+                "{} {} HTTP/1.1\r\nContent-Length: {}\r\n\r\n{}",
+                request.method,
+                request.path,
+                request.body.len(),
+                request.body
+            )
+            .unwrap();
+            socket
+        };
+        let mut registration = connect(request);
+        let received = observation(&fixture);
+        assert_eq!(received.event.kind, EventKind::HttpRequestReceived);
+        assert_eq!(
+            received.event.correlation_id.as_deref(),
+            Some("registration-1")
+        );
+        let released = observation(&fixture);
+        assert_eq!(released.event.kind, EventKind::HttpResponseReleased);
+        assert_eq!(
+            released.event.correlation_id.as_deref(),
+            Some("registration-1")
+        );
+        let mut raw = Vec::new();
+        registration.read_to_end(&mut raw).unwrap();
+        assert_eq!(released.raw.unwrap(), raw);
+
+        let mut ping = connect(&subsequent[0].request);
+        let received = observation(&fixture);
+        assert_eq!(received.event.kind, EventKind::HttpRequestReceived);
+        assert_eq!(received.event.correlation_id.as_deref(), Some("ping-1"));
+        let held = observation(&fixture);
+        assert_eq!(held.event.kind, EventKind::HttpResponseHeld);
+        assert_eq!(held.event.correlation_id.as_deref(), Some("ping-1"));
+        fixture.release().unwrap();
+        let released = observation(&fixture);
+        assert_eq!(released.event.kind, EventKind::HttpResponseReleased);
+        assert_eq!(released.event.correlation_id.as_deref(), Some("ping-1"));
+        let mut raw = Vec::new();
+        ping.read_to_end(&mut raw).unwrap();
+        assert_eq!(released.raw.unwrap(), raw);
+        assert!(matches!(
+            fixture.shutdown(Duration::from_secs(1)).unwrap(),
+            PeerExit::Completed
+        ));
     }
 }

@@ -6,6 +6,7 @@ mod actors;
 pub mod audio_host;
 pub mod audio_pcm;
 pub mod audio_probe;
+pub mod client_actor;
 pub mod evidence;
 pub mod fixture_selftest;
 pub mod host_audio;
@@ -16,6 +17,7 @@ pub mod peer_selftest;
 pub mod schedule;
 pub mod signal;
 pub mod supervisor;
+pub mod websocket_fixture;
 pub mod worker;
 
 #[derive(Debug)]
@@ -136,8 +138,12 @@ enum Fixture {
     Http {
         id: String,
         port: u16,
+        #[serde(default)]
+        request_id: Option<String>,
         request: HttpRequest,
         response: HttpResponse,
+        #[serde(default)]
+        subsequent: Vec<HttpExchange>,
     },
     TestDriver {
         id: String,
@@ -180,6 +186,8 @@ struct WebsocketMessage {
     direction: WebsocketDirection,
     peer_actor: String,
     payload: String,
+    #[serde(default)]
+    body_match: HttpBodyMatch,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -212,6 +220,14 @@ enum HttpBodyMatch {
 struct HttpResponse {
     status: u16,
     body: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HttpExchange {
+    request_id: String,
+    request: HttpRequest,
+    response: HttpResponse,
 }
 
 impl Fixture {
@@ -387,6 +403,11 @@ impl Case {
         {
             blockers.push("multiple HTTP fixtures are not implemented");
         }
+        if self.fixtures.iter().any(
+            |fixture| matches!(fixture, Fixture::Http { subsequent, .. } if !subsequent.is_empty()),
+        ) {
+            blockers.push("case-driven HTTP sequences are not implemented");
+        }
         blockers
     }
 
@@ -446,31 +467,39 @@ impl Case {
                     return Err(invalid(format!("duplicate TCP fixture port: {port}")));
                 }
             }
-            match fixture {
-                Fixture::Http {
-                    request, response, ..
-                } if request.method.is_empty()
-                    || !request.method.bytes().all(|byte| byte.is_ascii_uppercase())
-                    || !request.path.starts_with('/')
-                    || request
-                        .path
-                        .bytes()
-                        .any(|byte| byte.is_ascii_control() || byte == b' ')
-                    || request.body.len() > 1024 * 1024
-                    || !(200..=599).contains(&response.status)
-                    || response.body.len() > 1024 * 1024 =>
-                {
-                    return Err(invalid("invalid scripted HTTP request or response"));
+            if let Fixture::Http {
+                id,
+                request_id: initial_id,
+                request,
+                response,
+                subsequent,
+                ..
+            } = fixture
+            {
+                if subsequent.len() > 63 {
+                    return Err(invalid("too many HTTP exchanges"));
                 }
-                Fixture::Http { request, .. } if request.body_match == HttpBodyMatch::Json => {
-                    if !capabilities.contains(&Capability::HttpJsonMatchingV1) {
-                        return Err(invalid(
-                            "JSON request matching requires http_json_matching_v1",
-                        ));
+                let mut ids = HashSet::new();
+                let Action::HoldHttpResponse { actor, request_id } = &self.schedule.arm;
+                if let Some(initial_id) = initial_id {
+                    validate_id("HTTP request_id", initial_id)?;
+                    ids.insert(initial_id.as_str());
+                } else if actor == id {
+                    ids.insert(request_id.as_str());
+                }
+                validate_http_exchange(request, response, &capabilities)?;
+                for exchange in subsequent {
+                    validate_id("HTTP request_id", &exchange.request_id)?;
+                    if !ids.insert(&exchange.request_id) {
+                        return Err(invalid("duplicate HTTP request_id"));
                     }
-                    serde_json::from_str::<serde_json::Value>(&request.body)
-                        .map_err(|error| invalid(format!("invalid HTTP request JSON: {error}")))?;
+                    validate_http_exchange(&exchange.request, &exchange.response, &capabilities)?;
                 }
+                if actor == id && !ids.contains(request_id.as_str()) {
+                    return Err(invalid("HTTP hold request_id is not a scripted exchange"));
+                }
+            }
+            match fixture {
                 Fixture::TestDriver { .. }
                     if !capabilities.contains(&Capability::TestDriverEventsV1) =>
                 {
@@ -490,6 +519,11 @@ impl Case {
                         }
                         if message.payload.len() > 1024 * 1024 {
                             return Err(invalid("WebSocket message exceeds size limit"));
+                        }
+                        if message.body_match == HttpBodyMatch::Json {
+                            serde_json::from_str::<serde_json::Value>(&message.payload).map_err(
+                                |error| invalid(format!("invalid WebSocket message JSON: {error}")),
+                            )?;
                         }
                     }
                 }
@@ -575,9 +609,9 @@ impl Case {
                         if event.actor == *actor
                             && event.correlation_id.as_deref() == Some(request_id) => {}
                     EventKind::WebsocketMessageReceived | EventKind::WebsocketConnected => {
-                        if self.websocket_depends_on_held_registration(event, actor) {
+                        if self.websocket_depends_on_held_response(event, actor) {
                             return Err(invalid(
-                                "WebSocket trigger depends on the held registration response",
+                                "WebSocket trigger depends on an unavailable registration response",
                             ));
                         }
                     }
@@ -765,6 +799,12 @@ impl Case {
                     | EventKind::HttpResponseReleased
             )
             && event.correlation_id.as_deref() != Some(request_id)
+            && !matches!((event.kind, fixture),
+                (EventKind::HttpRequestReceived | EventKind::HttpResponseReleased,
+                 Some(Fixture::Http { request_id: initial_id, subsequent, .. }))
+                    if initial_id.as_deref() == event.correlation_id.as_deref()
+                        || subsequent.iter().any(|exchange|
+                            event.correlation_id.as_deref() == Some(exchange.request_id.as_str())))
         {
             return Err(invalid(
                 "HTTP event correlation does not match the scripted exchange",
@@ -772,6 +812,36 @@ impl Case {
         }
         Ok(())
     }
+}
+
+fn validate_http_exchange(
+    request: &HttpRequest,
+    response: &HttpResponse,
+    capabilities: &HashSet<Capability>,
+) -> Result<(), CaseError> {
+    if request.method.is_empty()
+        || !request.method.bytes().all(|byte| byte.is_ascii_uppercase())
+        || !request.path.starts_with('/')
+        || request
+            .path
+            .bytes()
+            .any(|byte| byte.is_ascii_control() || byte == b' ')
+        || request.body.len() > 1024 * 1024
+        || !(200..=599).contains(&response.status)
+        || response.body.len() > 1024 * 1024
+    {
+        return Err(invalid("invalid scripted HTTP request or response"));
+    }
+    if request.body_match == HttpBodyMatch::Json {
+        if !capabilities.contains(&Capability::HttpJsonMatchingV1) {
+            return Err(invalid(
+                "JSON request matching requires http_json_matching_v1",
+            ));
+        }
+        serde_json::from_str::<serde_json::Value>(&request.body)
+            .map_err(|error| invalid(format!("invalid HTTP request JSON: {error}")))?;
+    }
+    Ok(())
 }
 
 fn validate_local_url_path(
@@ -984,6 +1054,64 @@ mod tests {
             assert!(blockers.contains(&"WebSocket fixtures are not implemented"));
             assert!(blockers.contains(&"virtual audio fixtures are not implemented"));
         }
+    }
+
+    #[test]
+    fn subsequent_http_exchanges_are_validated_and_remain_blocked() {
+        let case = case_with_change(CLIENT_DURATION, |case| {
+                case["expectations"].as_array_mut().unwrap().push(json!({
+                    "kind": "event_occurs",
+                    "event": {"actor": "api", "kind": "http_request_received", "correlation_id": "ping-1"},
+                    "oracle_id": "event-occurs-v1"
+                }));
+            }).unwrap();
+        assert!(case
+            .execution_blockers()
+            .contains(&"case-driven HTTP sequences are not implemented"));
+        assert!(case_with_change(CLIENT_DURATION, |case| {
+            case["fixtures"][0]["subsequent"][0]["request_id"] = json!("registration-1");
+        })
+        .is_err());
+        assert!(case_with_change(CLIENT_DURATION, |case| {
+            case["fixtures"][0]["subsequent"][0]["request"]["body"] = json!("{broken");
+        })
+        .is_err());
+        assert!(case_with_change(CLIENT_DURATION, |case| {
+            case["expectations"][0]["event"]["correlation_id"] = json!("undeclared");
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn later_http_hold_validates_ids_and_client_websocket_trigger() {
+        let mut case: serde_json::Value =
+            serde_json::from_str(include_str!("../examples/client-duration-hold.json")).unwrap();
+        case["fixtures"][0]["request_id"] = json!("registration-1");
+        case["schedule"]["arm"]["request_id"] = json!("ping-1");
+        case["schedule"]["release"] = json!({
+            "kind": "observed_event",
+            "event": {
+                "actor": "ws",
+                "kind": "websocket_message_received",
+                "correlation_id": "join-room",
+                "peer_actor": "client"
+            },
+            "wait_deadline_ms": 5000,
+            "on_missing": "case_timeout"
+        });
+        assert!(Case::from_json(&serde_json::to_vec(&case).unwrap()).is_ok());
+        case["schedule"]["arm"]["request_id"] = json!("unknown");
+        assert!(Case::from_json(&serde_json::to_vec(&case).unwrap()).is_err());
+        case["schedule"]["arm"]["request_id"] = json!("registration-1");
+        assert!(Case::from_json(&serde_json::to_vec(&case).unwrap()).is_err());
+        case["schedule"]["arm"]["request_id"] = json!("ping-1");
+        case["fixtures"][0]["request_id"] = json!("ping-1");
+        assert!(Case::from_json(&serde_json::to_vec(&case).unwrap()).is_err());
+        case["fixtures"][0]["request_id"] = json!("before-registration");
+        case["fixtures"][0]["request"]["path"] = json!("/api/1/status");
+        case["fixtures"][0]["subsequent"][0]["request"]["path"] = json!("/api/1/jamUnit");
+        case["schedule"]["arm"]["request_id"] = json!("before-registration");
+        assert!(Case::from_json(&serde_json::to_vec(&case).unwrap()).is_err());
     }
 
     #[test]

@@ -34,7 +34,17 @@
         "body_match": "json",
         "body": "{\"token\":\"\",\"lanIp\":\"10.0.0.0\",\"macAddress\":\"02:00:00:00:00:01\",\"gitHash\":\"d8c81d1d99d1fbc640a17083be01d3a322ea5757\",\"canTalkOnWebsocket\":\"true\"}"
       },
-      "response": {"status": 200, "body": "{\"jamUnit\":{\"token\":\"synthetic\"}}"}
+      "response": {"status": 200, "body": "{\"jamUnit\":{\"token\":\"synthetic\"}}"},
+      "subsequent": [{
+        "request_id": "ping-1",
+        "request": {
+          "method": "PUT",
+          "path": "/api/1/jamUnit/ping",
+          "body_match": "json",
+          "body": "{\"token\":\"synthetic\",\"lanIp\":\"10.0.0.0\",\"macAddress\":\"02:00:00:00:00:01\",\"gitHash\":\"d8c81d1d99d1fbc640a17083be01d3a322ea5757\"}"
+        },
+        "response": {"status": 200, "body": "{\"jamUnit\":{\"token\":\"synthetic\"}}"}
+      }]
     },
     {
       "kind": "websocket",
@@ -42,7 +52,9 @@
       "port": 0,
       "path": "/primus",
       "messages": [
-        {"id": "release-ready", "direction": "received", "peer_actor": "peer", "payload": "continue"}
+        {"id": "release-ready", "direction": "received", "peer_actor": "peer", "payload": "continue"},
+        {"id": "create-room", "direction": "received", "peer_actor": "client", "body_match": "json", "payload": "{\"event\":\"action\",\"messageId\":0,\"params\":{\"action\":\"createChatRoom\",\"name\":\"synthetic\"}}"},
+        {"id": "join-room", "direction": "received", "peer_actor": "client", "body_match": "json", "payload": "{\"event\":\"roomAdd\",\"room\":\"synthetic\",\"messageId\":1}"}
       ]
     },
     {
@@ -111,6 +123,21 @@
     {
       "kind": "event_occurs",
       "event": {"actor": "ws", "kind": "websocket_connected", "correlation_id": "client-connection", "peer_actor": "client"},
+      "oracle_id": "event-occurs-v1"
+    },
+    {
+      "kind": "event_occurs",
+      "event": {"actor": "ws", "kind": "websocket_message_received", "correlation_id": "create-room", "peer_actor": "client"},
+      "oracle_id": "event-occurs-v1"
+    },
+    {
+      "kind": "event_occurs",
+      "event": {"actor": "ws", "kind": "websocket_message_received", "correlation_id": "join-room", "peer_actor": "client"},
+      "oracle_id": "event-occurs-v1"
+    },
+    {
+      "kind": "event_occurs",
+      "event": {"actor": "api", "kind": "http_request_received", "correlation_id": "ping-1"},
       "oracle_id": "event-occurs-v1"
     },
     {

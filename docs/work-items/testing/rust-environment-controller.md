@@ -149,7 +149,7 @@ live; abrupt host failure and failed evidence transfer can leave incomplete
 evidence or require manual container recovery. See the
 [current-state contract](../../architecture/client-regression-runner.md).
 
-### 4. Add suite-scoped host audio lifecycle (E02)
+### 4. Add suite-scoped host audio lifecycle (E02) — complete for the single-case fixture slice
 
 - Run the host-side controller where it can access the approved Docker host's
   virtual audio state; a remote Docker context alone does not provide access to
@@ -163,6 +163,24 @@ evidence or require manual container recovery. See the
   concurrent cooperating suites cannot claim the same resources. Verify
   cleanup and report errors without discarding the original failure. No
   separate privileged service or elaborate hostile-test defense is required.
+
+**Result:** `run-audio` leases the host's virtual audio, records recovery
+intent before changing the timer, attaches the seven required virtual nodes,
+and restores the timer after verified container removal. `audio-recover`
+handles interrupted runs. On `genie1`, a fixture-only run passed with verified
+cleanup; a concurrent run was blocked by the lease; and recovery after
+SIGKILL removed the owned container and restored the timer. A second
+interruption verified that recovery of an absent container with an active
+timer requires explicit confirmation. No test-owned containers or virtual
+PCM owners remained, the original empty timer was restored, and no active
+intent remained. Journals and fixture evidence are retained in the session
+workspace, not versioned. See the
+[current-state contract](../../architecture/client-regression-runner.md) for
+commands, recovery precautions and limitations.
+
+This is one case per audio lease, not yet a multi-case suite. It neither
+starts audio workers nor runs the product client; device visibility and
+permissions are not an audio-stream or parity test.
 
 ### 5. Port and prove the audio workers (E04)
 
@@ -242,7 +260,7 @@ evidence or require manual container recovery. See the
   liveness. Release-gate calibration and five planned reference replays remain
   later work (E08), not a claim made by this slice.
 
-**Next task:** Task 4. E07 diagnostics, E08 longer continuity/soak and the
+**Next task:** Task 5. E07 diagnostics, E08 longer continuity/soak and the
 remaining regression inventory follow the slice unless a prerequisite above
 specifically requires part of them.
 

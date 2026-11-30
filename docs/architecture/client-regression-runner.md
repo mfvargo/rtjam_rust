@@ -4,8 +4,8 @@ The standalone [runner package](../../tools/client-regression/runner) validates
 a narrow version 1 JSON case descriptor and provides test-only scheduler,
 journal, lease, audio and HTTP fixture primitives. It is separate from the
 product Cargo package and does not depend on product code. The runner CLI
-supports descriptor validation, a fixture self-test, and a fixture-only Docker
-`run` path:
+supports descriptor validation, a fixture self-test, fixture-only Docker
+`run` and single-case host-audio `run-audio` paths, and audio recovery:
 
 ```sh
 cargo run --manifest-path tools/client-regression/runner/Cargo.toml -- \
@@ -179,8 +179,65 @@ create is a cleanup failure with the recovery name and owner label, even if a
 best-effort removal succeeds. SIGKILL, host failure or loss of Docker
 connectivity can prevent terminal recording and cleanup; inspect the retained
 create intent and the specific labeled container before manual recovery.
-Suite-scoped audio leasing and interrupted host-state recovery are still
-Step 4, not provided by this container-only path.
+The device-free `run` path does not use the audio lease or its recovery.
+
+### Single-case host audio lifecycle
+
+Run the controller **on the Docker host**, as root, using a previously built
+runner and a fresh output directory:
+
+```sh
+sudo -A /path/to/rtjam-regression-runner run-audio \
+  /path/to/case.json /path/to/new-output-dir /path/to/manifest.json /path/to/artifact
+sudo -A /path/to/rtjam-regression-runner audio-recover /path/to/new-recovery-output-dir
+```
+
+`run-audio` currently runs only the same fixture-only case vocabulary as
+`run`; real-client and audio-fixture capabilities remain blocked. It uses
+the local Docker socket `unix:///var/run/docker.sock`, not a remote Docker
+context; the root user's Docker CLI configuration must work with that socket.
+The image must already exist locally (`--pull never`) and additionally provide
+`/usr/bin/test`. The host needs `/usr/bin/timeout`, `/usr/bin/fuser`, the
+`Loopback` and `Dummy` virtual cards, an empty Loopback timer source and
+enabled `snd_dummy` hrtimer. The controller resolves card indices, checks
+device identities and that the five virtual PCM nodes have no observed owners,
+and leases `/var/lib/rtjam-client-regression/audio.lock` in a private,
+root-owned directory. Only cooperating controllers honor this lease; it does
+not reserve PCMs against unrelated processes.
+
+Before setting the Loopback timer to `hw:Dummy,0,0`, it durably records the
+original timer and container identity in
+`/var/lib/rtjam-client-regression/active.json`. It attaches only the Loopback
+control and four PCM nodes plus Dummy control and playback, adds their audio
+group, and verifies the declared container isolation and node visibility and
+permissions. It does not mount host directories or the Docker socket. This
+check does not open or stream PCM; no dummy clock, audio workers or product
+client are started. After container removal and absence verification, it
+checks PCM owners, restores and verifies the original timer, and clears the
+intent. A cleanup failure preserves the primary outcome. Cleanup reports if
+the teardown deadline was exceeded, although host checks are not preempted by
+that deadline; each PCM owner check has its own eight-second timeout.
+
+SIGKILL, host failure, uncertain Docker creation or failed cleanup can retain
+the intent and block further audio runs. Once the previous controller has
+stopped, run `audio-recover` on the same host. It acquires the lease, checks
+the recorded container name, image and owner label before removal, verifies
+absence and PCM ownership, restores the timer and clears the matching intent.
+If the container is absent while the timer is active, first establish that no
+Docker create for the recorded name is still in flight, then rerun recovery
+with `--confirm-absent`. Do not use that option merely to suppress a failure.
+If intent persistence failed or the intent is malformed, inspect the journal,
+the recovery directory, timer, Docker state and PCM owners manually; automatic
+recovery cannot interpret a malformed record. Never delete recovery state
+until the corresponding host and container state is understood and safe.
+
+On `genie1` a fixture-only audio run completed with verified removal and
+timer restoration. A competing run was blocked, a SIGKILL left an intent
+that recovery used to remove the owned container and restore the timer, and
+the absent-container confirmation path was exercised separately. No
+test-owned container, active intent or virtual PCM owner remained. The
+session workspace retains the journals and raw fixture evidence. These
+checks establish lifecycle behavior, not an audio or client regression pass.
 
 The validator rejects unsupported versions, unknown fields and variants,
 malformed identifiers/digests/MACs, missing or duplicate fixture references,
@@ -213,8 +270,9 @@ remain blocked regardless of syntactic validation.
 - [lease.rs](../../tools/client-regression/runner/src/lease.rs) offers a
   cooperative file lease and a durable, exclusive recovery intent in an
   already-provisioned private directory. An existing intent signals recovery
-  is required. This is not a host-wide deployment, device ownership check,
-  restoration procedure, or proof against non-cooperating processes.
+  is required. The host-audio lifecycle uses this primitive together with
+  [host_audio.rs](../../tools/client-regression/runner/src/host_audio.rs);
+  it does not protect against non-cooperating processes.
 - [audio_host.rs](../../tools/client-regression/runner/src/audio_host.rs) and
   [rtjam-host-preflight.rs](../../tools/client-regression/runner/src/bin/rtjam-host-preflight.rs)
   provide a root-only, read-only snapshot of virtual cards, timer state, device
@@ -233,7 +291,7 @@ remain blocked regardless of syntactic validation.
   or real capture is wired to it yet.
 
 The [controller work item](../work-items/testing/rust-environment-controller.md)
-owns the remaining schema work, supervisor, shared-host isolation/recovery,
+owns the remaining schema work, supervisor and host-lifecycle expansion,
 streaming audio port, fixture integration, and client vertical slice. Neither
 the result types nor successful fixture tests are a terminal client test result.
 Keep fixture adapters and oracles independent of product implementation and

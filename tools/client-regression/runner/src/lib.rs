@@ -6,6 +6,7 @@ mod actors;
 pub mod audio_host;
 pub mod evidence;
 pub mod fixture_selftest;
+pub mod host_audio;
 pub mod http_fixture;
 pub mod journal;
 pub mod lease;

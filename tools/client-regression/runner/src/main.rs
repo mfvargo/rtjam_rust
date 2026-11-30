@@ -4,6 +4,8 @@ use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
 
+const USAGE: &str = "usage: rtjam-regression-runner validate <case.json> | fixture-self-test <case.json> <new-output-dir> | run|run-audio <case.json> <new-output-dir> <manifest.json> <artifact> | audio-recover <new-output-dir> [--confirm-absent]";
+
 fn main() -> ExitCode {
     match run() {
         Ok(code) => code,
@@ -17,6 +19,33 @@ fn main() -> ExitCode {
 fn run() -> Result<ExitCode, String> {
     let mut args = env::args_os().skip(1);
     let command = args.next().ok_or("missing command")?;
+    if command == "audio-recover" {
+        let output = args.next().ok_or("missing recovery output directory")?;
+        let option = args.next();
+        if args.next().is_some()
+            || option
+                .as_ref()
+                .is_some_and(|value| value != "--confirm-absent")
+        {
+            return Err(
+                "usage: rtjam-regression-runner audio-recover <new-output-dir> [--confirm-absent]"
+                    .into(),
+            );
+        }
+        let _signals = supervisor::SignalGuard::install()
+            .map_err(|error| format!("install cancellation handlers: {error}"))?;
+        let result = supervisor::recover_audio(Path::new(&output), option.is_some())
+            .map_err(|error| format!("audio recovery failed: {error}"))?;
+        println!(
+            "{}",
+            serde_json::json!({"scope": "host_audio_recovery", "result": result})
+        );
+        return Ok(if result.outcome.code == ResultCode::Passed {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        });
+    }
     if command == "internal-worker" {
         let case = args.next().ok_or("missing internal case path")?;
         let output = args.next().ok_or("missing internal output path")?;
@@ -56,8 +85,9 @@ fn run() -> Result<ExitCode, String> {
         (Some("validate"), None, None, None)
             | (Some("fixture-self-test"), Some(_), None, None)
             | (Some("run"), Some(_), Some(_), Some(_))
+            | (Some("run-audio"), Some(_), Some(_), Some(_))
     ) {
-        return Err("usage: rtjam-regression-runner validate <case.json> | fixture-self-test <case.json> <new-output-dir> | run <case.json> <new-output-dir> <manifest.json> <artifact>".to_owned());
+        return Err(USAGE.to_owned());
     }
     let input = fs::read(&path)
         .map_err(|error| format!("cannot read {}: {error}", path.to_string_lossy()))?;
@@ -75,14 +105,17 @@ fn run() -> Result<ExitCode, String> {
         (Some("fixture-self-test"), Some(output), None, None) => {
             let blockers = case.execution_blockers();
             if !blockers.is_empty() {
-                println!("{}", serde_json::json!({
-                    "scope": "fixture_self_test",
-                    "result": {
-                        "outcome": {"code": "blocked", "reason": blockers.join("; ")},
-                        "prior_outcome": null,
-                        "cleanup": {"status": "not_allocated"}
-                    }
-                }));
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "scope": "fixture_self_test",
+                        "result": {
+                            "outcome": {"code": "blocked", "reason": blockers.join("; ")},
+                            "prior_outcome": null,
+                            "cleanup": {"status": "not_allocated"}
+                        }
+                    })
+                );
                 return Ok(ExitCode::from(2));
             }
             let result = fixture_selftest::run(&case, Path::new(&output))
@@ -97,30 +130,46 @@ fn run() -> Result<ExitCode, String> {
                 ExitCode::FAILURE
             })
         }
-        (Some("run"), Some(output), Some(manifest), Some(artifact)) => {
+        (Some(mode @ ("run" | "run-audio")), Some(output), Some(manifest), Some(artifact)) => {
             let blockers = case.execution_blockers();
             if !blockers.is_empty() {
-                println!("{}", serde_json::json!({
-                    "scope": "fixture_only",
-                    "result": {
-                        "outcome": {"code": "blocked", "reason": blockers.join("; ")},
-                        "prior_outcome": null,
-                        "cleanup": {"status": "not_allocated"}
-                    }
-                }));
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "scope": if mode == "run-audio" { "audio_suite_fixture_only" } else { "fixture_only" },
+                        "result": {
+                            "outcome": {"code": "blocked", "reason": blockers.join("; ")},
+                            "prior_outcome": null,
+                            "cleanup": {"status": "not_allocated"}
+                        }
+                    })
+                );
                 return Ok(ExitCode::from(2));
             }
             let _signals = supervisor::SignalGuard::install()
                 .map_err(|error| format!("install cancellation handlers: {error}"))?;
-            let result = supervisor::run(&input, Path::new(&output), Path::new(&manifest), Path::new(&artifact))
-                .map_err(|error| format!("runner failed: {error}"))?;
-            println!("{}", serde_json::json!({"scope": "fixture_only", "result": result}));
+            let run = if mode == "run-audio" {
+                supervisor::run_audio
+            } else {
+                supervisor::run
+            };
+            let result = run(
+                &input,
+                Path::new(&output),
+                Path::new(&manifest),
+                Path::new(&artifact),
+            )
+            .map_err(|error| format!("runner failed: {error}"))?;
+            println!(
+                "{}",
+                serde_json::json!({"scope": if mode == "run-audio" { "audio_suite_fixture_only" } else { "fixture_only" }, "result": result})
+            );
             Ok(match result.outcome.code {
                 ResultCode::Passed => ExitCode::SUCCESS,
                 ResultCode::Blocked => ExitCode::from(2),
                 _ => ExitCode::FAILURE,
             })
         }
-        _ => Err("usage: rtjam-regression-runner validate <case.json> | fixture-self-test <case.json> <new-output-dir> | run <case.json> <new-output-dir> <manifest.json> <artifact>".to_owned()),
+        _ => Err(USAGE.to_owned()),
     }
 }

@@ -5,7 +5,7 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Component, Path};
 use std::process::Command;
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Device {
     pub path: String,
     pub major: u32,
@@ -25,6 +25,10 @@ pub struct VirtualAudioObservation {
 
 /// Read-only observation. This is not a lease or an isolation preflight.
 pub fn inspect_virtual_audio() -> io::Result<VirtualAudioObservation> {
+    inspect_with_timer("")
+}
+
+pub(crate) fn inspect_with_timer(expected_timer: &str) -> io::Result<VirtualAudioObservation> {
     // SAFETY: geteuid has no arguments or preconditions.
     if unsafe { libc::geteuid() } != 0 {
         return Err(io::Error::other(
@@ -46,10 +50,10 @@ pub fn inspect_virtual_audio() -> io::Result<VirtualAudioObservation> {
     }
     let timer = fs::read_to_string("/proc/asound/Loopback/timer_source")?;
     let timer = timer.trim_end_matches('\n').to_owned();
-    if !timer.is_empty() {
-        return Err(io::Error::other(
-            "loopback timer source is already set; refusing replacement",
-        ));
+    if timer != expected_timer {
+        return Err(io::Error::other(format!(
+            "loopback timer source differs from expected: {timer:?}"
+        )));
     }
     let hrtimer = fs::read_to_string("/sys/module/snd_dummy/parameters/hrtimer")?;
     if hrtimer.trim_end_matches('\n') != "Y" {

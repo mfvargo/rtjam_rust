@@ -175,16 +175,18 @@ fn client_case_is_reported_blocked_before_creating_output() {
     assert_eq!(result["result"]["cleanup"]["status"], "not_allocated");
     assert!(!output_path.exists());
 
-    let output = Command::new(env!("CARGO_BIN_EXE_rtjam-regression-runner"))
-        .arg("run")
-        .arg(case)
-        .arg(&output_path)
-        .arg("missing-manifest")
-        .arg("missing-artifact")
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(result["result"]["outcome"]["code"], "blocked");
-    assert!(!output_path.exists());
+    for mode in ["run", "run-audio"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rtjam-regression-runner"))
+            .arg(mode)
+            .arg(case)
+            .arg(&output_path)
+            .arg("missing-manifest")
+            .arg("missing-artifact")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["result"]["outcome"]["code"], "blocked");
+        assert!(!output_path.exists());
+    }
 }

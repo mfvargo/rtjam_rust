@@ -3,6 +3,8 @@
 Before repository work, start at [the RTJam agent router](docs/agent-start-here.md).
 Use its task table to load only the relevant architecture spec and source
 owners; follow cross-area links only when the change crosses those boundaries.
+For the repository-specialized custom agent, use
+[.github/agents/rusty.agent.md](.github/agents/rusty.agent.md).
 
 - Treat current source as behavioral authority. The router and specs identify
   evidence limits; distinguish implemented behavior from proposals and

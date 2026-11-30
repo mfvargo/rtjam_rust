@@ -4,7 +4,8 @@ The standalone [runner package](../../tools/client-regression/runner) validates
 a narrow version 1 JSON case descriptor and provides test-only scheduler,
 journal, lease, audio and HTTP fixture primitives. It is separate from the
 product Cargo package and does not depend on product code. The runner CLI
-supports descriptor validation and a deliberately limited fixture self-test:
+supports descriptor validation, a fixture self-test, and a fixture-only Docker
+`run` path:
 
 ```sh
 cargo run --manifest-path tools/client-regression/runner/Cargo.toml -- \
@@ -16,18 +17,27 @@ cargo run --manifest-path tools/client-regression/runner/Cargo.toml -- \
 cargo test --manifest-path tools/client-regression/runner/Cargo.toml
 ```
 
+For the Docker path, use
+`rtjam-regression-runner run <case.json> <new-output-dir> <manifest.json> <artifact>`.
+First replace the fixture example's placeholder artifact-manifest digest and
+image digest with real values. The manifest must contain `artifact_role`,
+`artifact.path` (the supplied artifact's filename), and `artifact.sha256`.
+The image digest is Docker's local `sha256` image ID without the prefix, not
+a mutable tag. Startup includes Docker operations and remote copies; size
+the case's startup budget accordingly. A missing image or mismatched artifact
+is not a pass.
+
 Successful validation means **only** that the descriptor parses and satisfies
 the current static checks. The command separately reports execution blockers;
 it exits successfully for a valid but blocked descriptor. It does not check
 the actual artifact/image contents, establish isolation, run a case, or
-establish parity. Unknown commands, including
-`run`, fail. Validation does not create containers, spawn the client, touch
+establish parity. Validation does not create containers, spawn the client, touch
 ALSA, start network peers, or mutate host state. The fixture self-test starts a
 local HTTP peer and synthetic client only; run it inside an appropriately
 isolated container when isolation is required. If a valid case declares
-unimplemented requirements, the self-test reports `blocked`, exits 2, and
-does not create its output directory or start fixtures. The separate parameter probe
-described below can open virtual PCM devices. Cargo itself may build and
+unimplemented requirements, both execution paths report `blocked`, exit 2, and
+do not create their output directory or start fixtures. The separate parameter
+probe described below can open virtual PCM devices. Cargo itself may build and
 resolve dependencies as usual.
 
 ## Contract and ownership
@@ -37,6 +47,10 @@ validation, and the planned T02 terminal-result codes.
 [actors.rs](../../tools/client-regression/runner/src/actors.rs) owns actor,
 client-configuration, endpoint and paired-PCM validation.
 [main.rs](../../tools/client-regression/runner/src/main.rs) owns the CLI.
+[supervisor.rs](../../tools/client-regression/runner/src/supervisor.rs) owns the
+fixture-only Docker lifecycle, identity checks and terminal journal;
+[worker.rs](../../tools/client-regression/runner/src/worker.rs) runs the fixture
+and synthetic process inside the container.
 The [CLI tests](../../tools/client-regression/runner/tests/cli.rs) verify that
 validation does not claim case execution and that unsupported execution and
 missing-file inputs fail.
@@ -124,10 +138,49 @@ continue events are synthesized, not observed from the product. Scheduler
 timestamps are controller receipt times; fixture source timestamps use the
 same process monotonic clock and an origin established before fixture startup.
 The self-test checks both source and receipt timing for elapsed holds. It does
-not verify artifact/image digests, implement arbitrary oracle IDs, establish
-isolation, or provide a general case-execution supervisor. That supervisor
-must listen for release events from the arm point as specified in the
+not verify artifact/image digests, implement arbitrary oracle IDs, or establish
+isolation. Both execution paths listen for release events from the arm point,
+as specified in the
 [controller plan](../work-items/testing/rust-environment-controller.md).
+The test driver emits its synthetic continue event after the hold by default;
+set its optional `emit_continue` to `false` to exercise a missing-event
+deadline.
+
+The Docker `run` path supports that same fixture-only vocabulary. It verifies
+the manifest digest and role, the selected artifact digest, and the local
+Docker image ID, then copies and rechecks the case, manifest, artifact and
+runner inside a newly created container. The selected artifact is staged for
+identity verification only; it is **not executed**. The container uses
+`--network none`, no host mounts or attached devices, all capabilities
+dropped and `no-new-privileges`; its requested image and isolation settings
+are inspected before startup. The container image must support the staged
+runner's architecture and dynamic libraries, `/bin/sleep`, `/usr/bin/sha256sum`
+and a writable `/tmp`. The existing ALSA spike image was used for this
+fixture-only check, not selected as the suite runtime image. The declared
+synthetic MAC is not provisioned or verified by this fixture-only path.
+
+The host records Docker context, identity, lifecycle and the terminal result
+in one T02 journal. The worker's ordered event transcript and raw HTTP bytes
+are copied from the container, their referenced hashes checked, and worker
+events imported into that journal. Worker monotonic timestamps preserve
+in-container ordering and source timings; host journal receipt timestamps for
+imported events are **import times**, not live event receipt times. Docker
+command logs, staged files and `worker/` evidence remain in the private output
+directory. A fixture-only success is not a client, interoperability or parity
+result. Exit status is 0 for pass, 2 for blocked and 1 for other outcomes.
+
+SIGINT/SIGTERM request cancellation and container removal. The runner records
+a uniquely named container-create intent before calling Docker, removes the
+known container, and checks for its absence; it reports cleanup failure while
+retaining the primary outcome if removal or confirmation fails. A failed
+worker is stopped before evidence collection. If collection itself fails, the
+error is recorded and evidence may be incomplete. An unconfirmed Docker
+create is a cleanup failure with the recovery name and owner label, even if a
+best-effort removal succeeds. SIGKILL, host failure or loss of Docker
+connectivity can prevent terminal recording and cleanup; inspect the retained
+create intent and the specific labeled container before manual recovery.
+Suite-scoped audio leasing and interrupted host-state recovery are still
+Step 4, not provided by this container-only path.
 
 The validator rejects unsupported versions, unknown fields and variants,
 malformed identifiers/digests/MACs, missing or duplicate fixture references,
@@ -152,7 +205,8 @@ remain blocked regardless of syntactic validation.
 - [journal.rs](../../tools/client-regression/runner/src/journal.rs) writes a
   new JSONL journal with runner-assigned sequence/monotonic receipt time and
   UTC epoch time. It preserves a primary failure if cleanup fails and refuses a
-  passing result without verified cleanup. It is not yet a full supervisor.
+  passing result without verified cleanup. The current supervisor remains
+  limited to the fixture-only Docker path.
 - [evidence.rs](../../tools/client-regression/runner/src/evidence.rs) writes
   new case-owned raw blobs and verifies their length and SHA-256. Callers must
   provide a private case directory and retain the evidence references.

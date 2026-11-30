@@ -10,6 +10,7 @@ use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::RecvTimeoutError;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -17,6 +18,31 @@ use std::time::{Duration, Instant};
 struct Failure {
     code: ResultCode,
     reason: String,
+}
+
+pub(crate) trait Recorder {
+    fn record(
+        &mut self,
+        actor: &str,
+        event_type: &str,
+        details: &serde_json::Value,
+    ) -> io::Result<()>;
+}
+
+impl Recorder for Journal {
+    fn record(
+        &mut self,
+        actor: &str,
+        event_type: &str,
+        details: &serde_json::Value,
+    ) -> io::Result<()> {
+        Journal::record(self, actor, event_type, details)
+    }
+}
+
+enum Client {
+    Thread(JoinHandle<io::Result<Vec<u8>>>),
+    Process(Child),
 }
 
 impl Failure {
@@ -52,14 +78,25 @@ pub fn run(case: &Case, output: &Path) -> io::Result<TerminalResult> {
         &case.case_id,
         &case.attempt_id,
     )?;
+    let (primary, cleanup) = execute(case, output, &mut journal, source_clock_start, false)?;
+    journal.finish(primary, cleanup)
+}
+
+pub(crate) fn execute(
+    case: &Case,
+    output: &Path,
+    journal: &mut dyn Recorder,
+    source_clock_start: Instant,
+    use_process: bool,
+) -> io::Result<(Outcome, Cleanup)> {
     let Action::HoldHttpResponse { actor, .. } = &case.schedule.arm;
     let fixture = match HttpFixture::from_case(case) {
         Ok(fixture) => fixture,
         Err(error) => {
-            return journal.finish(
+            return Ok((
                 Failure::harness(format!("start HTTP fixture: {error}")).outcome(),
                 Cleanup::NotAllocated,
-            )
+            ))
         }
     };
     let mut client = None;
@@ -68,17 +105,18 @@ pub fn run(case: &Case, output: &Path) -> io::Result<TerminalResult> {
     let active = exercise(
         case,
         &fixture,
-        &mut journal,
+        journal,
         output,
         &mut client,
         &mut response,
         &mut evidence,
         source_clock_start,
+        use_process,
     );
     let mut primary = match active {
         Ok(()) => Outcome {
             code: ResultCode::Passed,
-            reason: "fixture self-test observations matched; no client was run".to_owned(),
+            reason: "fixture-only observations matched; no product client was run".to_owned(),
         },
         Err(failure) => failure.outcome(),
     };
@@ -112,7 +150,22 @@ pub fn run(case: &Case, output: &Path) -> io::Result<TerminalResult> {
     }
     if let Some(client) = client {
         let remaining = timeout.saturating_sub(started.elapsed());
-        match join_client(client, remaining) {
+        let is_process = matches!(&client, Client::Process(_));
+        let joined = join_client(client, remaining, output);
+        if is_process {
+            let status = match &joined {
+                Ok(Ok(_)) => json!({"status": "succeeded"}),
+                Ok(Err(error)) | Err(error) => {
+                    json!({"status": "failed", "error": error.to_string()})
+                }
+            };
+            if let Err(failure) = journal.record("driver", "synthetic_process_exit", &status) {
+                if journal_failure.is_none() {
+                    journal_failure = Some(failure);
+                }
+            }
+        }
+        match joined {
             Ok(Ok(actual)) if primary.code == ResultCode::Passed => {
                 if response.as_deref() != Some(actual.as_slice()) {
                     primary =
@@ -157,24 +210,25 @@ pub fn run(case: &Case, output: &Path) -> io::Result<TerminalResult> {
             primary = Failure::harness(format!("evidence verification failed: {error}")).outcome();
         }
     }
-    journal.finish(
+    Ok((
         primary,
         match cleanup_failure {
             Some(reason) => Cleanup::Failed { reason },
             None => Cleanup::Verified,
         },
-    )
+    ))
 }
 
 fn exercise(
     case: &Case,
     fixture: &HttpFixture,
-    journal: &mut Journal,
+    journal: &mut dyn Recorder,
     output: &Path,
-    client: &mut Option<JoinHandle<io::Result<Vec<u8>>>>,
+    client: &mut Option<Client>,
     response: &mut Option<Vec<u8>>,
     evidence: &mut Vec<RawEvidence>,
     source_clock_start: Instant,
+    use_process: bool,
 ) -> Result<(), Failure> {
     let startup = Duration::from_millis(case.deadlines_ms.startup);
     let ready = fixture
@@ -198,7 +252,7 @@ fn exercise(
         .map_err(|error| Failure::harness(format!("journal readiness: {error}")))?;
     let mut observed = vec![ready.event];
     for fixture in &case.fixtures {
-        if let Fixture::TestDriver { id } = fixture {
+        if let Fixture::TestDriver { id, .. } = fixture {
             let event = Event {
                 actor: id.clone(),
                 kind: EventKind::TestDriverReady,
@@ -235,17 +289,59 @@ fn exercise(
     let address = fixture.address();
     let client_timeout = Duration::from_millis(case.deadlines_ms.scenario);
     let mut held_source_at = None;
-    *client = Some(
-        thread::Builder::new()
-            .name("rtjam-synthetic-client".to_owned())
-            .spawn(move || synthetic_client(address, &request_bytes, client_timeout))
-            .map_err(|error| Failure::harness(format!("start synthetic client: {error}")))?,
-    );
+    *client = Some(if use_process {
+        let input = output.join("synthetic-request-input");
+        fs::write(&input, &request_bytes)
+            .map_err(|error| Failure::harness(format!("write synthetic request: {error}")))?;
+        let executable = std::env::current_exe()
+            .map_err(|error| Failure::harness(format!("locate synthetic process: {error}")))?;
+        Client::Process(
+            Command::new(executable)
+                .arg("internal-synthetic-client")
+                .arg(address.to_string())
+                .arg(case.deadlines_ms.scenario.to_string())
+                .arg(&input)
+                .arg(output.join("synthetic-response"))
+                .stdin(Stdio::null())
+                .spawn()
+                .map_err(|error| Failure::harness(format!("start synthetic process: {error}")))?,
+        )
+    } else {
+        Client::Thread(
+            thread::Builder::new()
+                .name("rtjam-synthetic-client".to_owned())
+                .spawn(move || synthetic_client(address, &request_bytes, client_timeout))
+                .map_err(|error| Failure::harness(format!("start synthetic client: {error}")))?,
+        )
+    });
+    if let Some(Client::Process(process)) = client {
+        journal
+            .record(
+                "driver",
+                "synthetic_process_started",
+                &json!({"pid": process.id()}),
+            )
+            .map_err(|error| Failure::harness(format!("journal synthetic process: {error}")))?;
+    }
     loop {
         let deadline = scheduler
             .next_deadline()
             .ok_or_else(|| Failure::harness("scheduler became terminal without a result"))?;
-        let wait = deadline.saturating_duration_since(Instant::now());
+        if let Some(Client::Process(process)) = client {
+            if let Some(status) = process
+                .try_wait()
+                .map_err(|error| Failure::harness(format!("check synthetic process: {error}")))?
+            {
+                if !status.success() {
+                    return Err(Failure::harness(format!(
+                        "synthetic process exited: {status}"
+                    )));
+                }
+            }
+        }
+        let wait = deadline
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_millis(25));
         let decision = match fixture.recv_timeout(wait) {
             Ok(FixtureEvent::Observation(observation)) => {
                 let receipt_at = Instant::now();
@@ -310,7 +406,12 @@ fn exercise(
                 observed.push(observation.event.clone());
                 if decision.is_none() && observation.event.kind == EventKind::HttpResponseHeld {
                     if let Release::ObservedEvent { event, .. } = &case.schedule.release {
-                        if event.kind == EventKind::TestDriverContinue {
+                        if event.kind == EventKind::TestDriverContinue
+                            && case.fixtures.iter().any(|fixture| matches!(
+                                fixture,
+                                Fixture::TestDriver { id, emit_continue: true } if id == &event.actor
+                            ))
+                        {
                             let decision = scheduler.observe(event, Instant::now());
                             journal
                                 .record(
@@ -395,7 +496,11 @@ fn exercise(
     Ok(())
 }
 
-fn synthetic_client(address: SocketAddr, request: &[u8], timeout: Duration) -> io::Result<Vec<u8>> {
+pub(crate) fn synthetic_client(
+    address: SocketAddr,
+    request: &[u8],
+    timeout: Duration,
+) -> io::Result<Vec<u8>> {
     let mut socket = TcpStream::connect_timeout(&address, timeout)?;
     socket.set_read_timeout(Some(timeout))?;
     socket.set_write_timeout(Some(timeout))?;
@@ -411,12 +516,39 @@ fn synthetic_client(address: SocketAddr, request: &[u8], timeout: Duration) -> i
 }
 
 fn join_client(
-    client: JoinHandle<io::Result<Vec<u8>>>,
+    client: Client,
     timeout: Duration,
+    output: &Path,
 ) -> io::Result<io::Result<Vec<u8>>> {
     let end = Instant::now()
         .checked_add(timeout)
         .ok_or_else(|| io::Error::other("client cleanup deadline overflow"))?;
+    let Client::Thread(client) = client else {
+        let Client::Process(mut process) = client else {
+            unreachable!()
+        };
+        loop {
+            if let Some(status) = process.try_wait()? {
+                return Ok(if status.success() {
+                    fs::read(output.join("synthetic-response"))
+                } else {
+                    Err(io::Error::other(format!(
+                        "synthetic process exited: {status}"
+                    )))
+                });
+            }
+            if Instant::now() >= end {
+                process.kill()?;
+                process.wait()?;
+                return Err(io::Error::other(
+                    "synthetic process exceeded cleanup deadline and was killed",
+                ));
+            }
+            thread::sleep(
+                Duration::from_millis(5).min(end.saturating_duration_since(Instant::now())),
+            );
+        }
+    };
     while !client.is_finished() {
         if Instant::now() >= end {
             return Err(io::Error::other(

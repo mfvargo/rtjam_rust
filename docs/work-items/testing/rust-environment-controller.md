@@ -9,7 +9,8 @@ the controller establishes the declared isolated environment, starts and
 supervises required fixtures and the selected client artifact, applies
 case-defined stimuli/faults, records observations, and proves cleanup.
 
-The runner currently has a case validator and a fixture-only self-test; see its
+The runner currently has a case validator, fixture-only self-test and
+fixture-only Docker supervisor; see its
 [current-state contract](../../architecture/client-regression-runner.md).
 The full lifecycle and client suite are not implemented. Use the
 existing stable build environment and record the actual
@@ -109,7 +110,7 @@ unknown oracles and invalid references are rejected. See the
 [current-state contract](../../architecture/client-regression-runner.md) for
 the supported vocabulary, actual oracles and remaining limitations.
 
-### 3. Implement the case runner and supervisor (E03, E05)
+### 3. Implement the case runner and supervisor (E03, E05) — complete for the fixture-only slice
 
 - Add a real `run` path using the existing scheduler, journal, evidence store
   and fixture adapter. Manage a disposable suite container and its processes,
@@ -127,6 +128,26 @@ the supported vocabulary, actual oracles and remaining limitations.
   process launcher or result file. Keep local-only connectivity and prove
   isolation for the chosen topology before starting actors; the current
   loopback-only descriptor does not yet describe a multi-container network.
+
+**Result:** `run` verifies and stages the selected manifest, artifact and image,
+supervises a synthetic process and the existing HTTP peer in a disposable
+network-disabled, device-free container, and retains one host journal and raw
+fixture evidence. It does not execute the product artifact. Tests cover both
+release forms, missing events, process failure, an unconfirmed create and
+failure to remove a container while preserving the original failure. The
+fixture-only path blocks real-client capabilities before allocation.
+
+On `genie1`, using the existing spike image and the Step 1 reference artifact
+for identity staging only, both release forms passed with verified container
+removal. The 50 ms duration case measured 229.410 ms between fixture source
+events, within its declared 1,000 ms tolerance; request/response hashes and
+one terminal record were checked. A suppressed driver event returned
+`case_timeout` with verified cleanup, and a SIGTERM cancellation returned
+`harness_error` with verified cleanup. These are fixture tests, not client or
+audio parity. Worker observations are imported after execution, not streamed
+live; abrupt host failure and failed evidence transfer can leave incomplete
+evidence or require manual container recovery. See the
+[current-state contract](../../architecture/client-regression-runner.md).
 
 ### 4. Add suite-scoped host audio lifecycle (E02)
 
@@ -221,7 +242,7 @@ the supported vocabulary, actual oracles and remaining limitations.
   liveness. Release-gate calibration and five planned reference replays remain
   later work (E08), not a claim made by this slice.
 
-**Next task:** Task 3. E07 diagnostics, E08 longer continuity/soak and the
+**Next task:** Task 4. E07 diagnostics, E08 longer continuity/soak and the
 remaining regression inventory follow the slice unless a prerequisite above
 specifically requires part of them.
 
@@ -533,13 +554,14 @@ report `blocked` with evidence rather than inventing a capability.
 real-client capabilities remain blocked until implemented. E02 has a cooperative
 file-lease/recovery-intent primitive and read-only audio inspection, but no host
 controller or recovery procedure. E03 has scheduler, journal and raw-evidence
-primitives wired into a fixture-only self-test, but no complete supervisor.
+primitives wired into a fixture-only Docker supervisor, but not a general
+multi-actor/client supervisor.
 E04 has a Rust parameter probe and
 sequence verifier, but no Rust streaming/clock port or host comparison. E05
 has a narrow local scripted HTTP peer and case-driven adapter, with tests for
 duration release, driver-event release and missing-event cleanup. The CLI
-self-test runs a synthetic client and simulated driver, not the product; the
-general case runner and complete T04 interface do not exist. See the
+self-test and Docker run use a synthetic client and simulated driver, not the
+product; the general client runner and complete T04 interface do not exist. See the
 [current-state contract](../../architecture/client-regression-runner.md).
 E02–E05 are not complete; E06–E08 remain unimplemented.
 

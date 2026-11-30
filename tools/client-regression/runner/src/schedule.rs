@@ -365,6 +365,28 @@ mod tests {
     }
 
     #[test]
+    fn scenario_timeout_and_cancellation_before_hold_fail() {
+        let case = case(include_str!("../examples/duration-hold.json"));
+        let start = Instant::now();
+        let mut scheduler = Scheduler::from_case(&case, start).unwrap();
+        assert!(matches!(
+            scheduler.poll(start + Duration::from_millis(case.deadlines_ms.scenario)),
+            Some(Decision::Failed {
+                code: ResultCode::CaseTimeout,
+                ..
+            })
+        ));
+        let mut scheduler = Scheduler::from_case(&case, start).unwrap();
+        assert!(matches!(
+            scheduler.cancel(),
+            Some(Decision::Failed {
+                code: ResultCode::HarnessError,
+                ..
+            })
+        ));
+    }
+
+    #[test]
     fn unexpected_early_release_is_an_infrastructure_error() {
         let case = case(include_str!("../examples/duration-hold.json"));
         let start = Instant::now();

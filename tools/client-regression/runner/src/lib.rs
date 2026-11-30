@@ -11,6 +11,8 @@ pub mod journal;
 pub mod lease;
 pub mod schedule;
 pub mod signal;
+pub mod supervisor;
+pub mod worker;
 
 #[derive(Debug)]
 pub struct CaseError(String);
@@ -135,6 +137,8 @@ enum Fixture {
     },
     TestDriver {
         id: String,
+        #[serde(default = "default_true")]
+        emit_continue: bool,
     },
     Websocket {
         id: String,
@@ -210,11 +214,15 @@ impl Fixture {
     fn id(&self) -> &str {
         match self {
             Self::Http { id, .. }
-            | Self::TestDriver { id }
+            | Self::TestDriver { id, .. }
             | Self::Websocket { id, .. }
             | Self::Audio { id, .. } => id,
         }
     }
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

@@ -1,0 +1,5 @@
+FROM rtjam-alsa-probe:spike
+
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates iproute2
+USER 65534:65534

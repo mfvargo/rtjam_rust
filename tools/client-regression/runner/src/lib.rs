@@ -13,6 +13,7 @@ pub mod host_audio;
 pub mod http_fixture;
 pub mod journal;
 pub mod lease;
+pub mod network_identity;
 pub mod peer_selftest;
 pub mod schedule;
 pub mod signal;
@@ -402,11 +403,6 @@ impl Case {
             .any(|fixture| matches!(fixture, Fixture::Http { id, .. } if id != actor))
         {
             blockers.push("multiple HTTP fixtures are not implemented");
-        }
-        if self.fixtures.iter().any(
-            |fixture| matches!(fixture, Fixture::Http { subsequent, .. } if !subsequent.is_empty()),
-        ) {
-            blockers.push("case-driven HTTP sequences are not implemented");
         }
         blockers
     }
@@ -1057,7 +1053,7 @@ mod tests {
     }
 
     #[test]
-    fn subsequent_http_exchanges_are_validated_and_remain_blocked() {
+    fn subsequent_http_exchanges_are_validated() {
         let case = case_with_change(CLIENT_DURATION, |case| {
                 case["expectations"].as_array_mut().unwrap().push(json!({
                     "kind": "event_occurs",
@@ -1067,7 +1063,7 @@ mod tests {
             }).unwrap();
         assert!(case
             .execution_blockers()
-            .contains(&"case-driven HTTP sequences are not implemented"));
+            .contains(&"real client execution is not implemented"));
         assert!(case_with_change(CLIENT_DURATION, |case| {
             case["fixtures"][0]["subsequent"][0]["request_id"] = json!("registration-1");
         })

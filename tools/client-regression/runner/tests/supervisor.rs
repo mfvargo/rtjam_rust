@@ -103,6 +103,70 @@ fn worker_executes_both_holds_with_a_real_synthetic_process() {
 }
 
 #[test]
+fn worker_executes_ordered_http_exchanges_when_either_response_is_held() {
+    for (hold_ping, event_release) in [(false, false), (true, false), (true, true)] {
+        let root = temporary();
+        let mut case = example("duration-hold.json");
+        case["fixtures"][0]["request_id"] = json!("registration");
+        case["fixtures"][0]["subsequent"] = json!([{
+            "request_id": "ping",
+            "request": {"method": "PUT", "path": "/ping", "body": "{\"token\":\"synthetic\"}"},
+            "response": {"status": 200, "body": "{\"ok\":true}"}
+        }]);
+        case["schedule"]["arm"]["request_id"] =
+            json!(if hold_ping { "ping" } else { "registration" });
+        if event_release {
+            case["schedule"]["release"] = json!({
+                "kind": "observed_event",
+                "event": {"actor": "api", "kind": "http_request_received", "correlation_id": "ping"},
+                "wait_deadline_ms": 1000,
+                "on_missing": "case_timeout"
+            });
+        } else {
+            case["schedule"]["release"]["milliseconds"] = json!(30);
+            case["schedule"]["release"]["tolerance_ms"] = json!(1000);
+        }
+        case["expectations"] = json!([
+            {"kind": "event_occurs", "event": {"actor": "api", "kind": "http_response_released", "correlation_id": "registration"}, "oracle_id": "response-release-v1"},
+            {"kind": "event_occurs", "event": {"actor": "api", "kind": "http_response_released", "correlation_id": "ping"}, "oracle_id": "response-release-v1"}
+        ]);
+        let (result, events) = run_worker(&root, &case);
+        assert_eq!(result["outcome"]["code"], "passed", "{result}");
+        assert_eq!(result["cleanup"]["status"], "verified");
+        let position = |kind: &str, id: &str| {
+            events
+                .iter()
+                .position(|event| {
+                    event["details"]["event"]["kind"] == kind
+                        && event["details"]["event"]["correlation_id"] == id
+                })
+                .unwrap()
+        };
+        assert!(
+            position("http_response_released", "registration")
+                < position("http_request_received", "ping")
+        );
+        let held_id = if hold_ping { "ping" } else { "registration" };
+        assert!(
+            position("http_response_held", held_id) < position("http_response_released", held_id)
+        );
+        for index in 1..=2 {
+            assert!(
+                !fs::read(root.join(format!("worker/request-{index:02}.bin")))
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(
+                !fs::read(root.join(format!("worker/response-{index:02}.bin")))
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
 fn worker_reports_missing_event_and_cleans_up() {
     let root = temporary();
     let mut case = example("event-hold.json");

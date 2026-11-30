@@ -41,7 +41,7 @@ impl Recorder for Journal {
 }
 
 enum Client {
-    Thread(JoinHandle<io::Result<Vec<u8>>>),
+    Thread(JoinHandle<io::Result<Vec<Vec<u8>>>>),
     Process(Child),
 }
 
@@ -100,7 +100,7 @@ pub(crate) fn execute(
         }
     };
     let mut client = None;
-    let mut response = None;
+    let mut responses = Vec::new();
     let mut evidence = Vec::new();
     let active = exercise(
         case,
@@ -108,7 +108,7 @@ pub(crate) fn execute(
         journal,
         output,
         &mut client,
-        &mut response,
+        &mut responses,
         &mut evidence,
         source_clock_start,
         use_process,
@@ -167,7 +167,7 @@ pub(crate) fn execute(
         }
         match joined {
             Ok(Ok(actual)) if primary.code == ResultCode::Passed => {
-                if response.as_deref() != Some(actual.as_slice()) {
+                if responses != actual {
                     primary =
                         Failure::harness("synthetic client response differs from peer capture")
                             .outcome();
@@ -225,7 +225,7 @@ fn exercise(
     journal: &mut dyn Recorder,
     output: &Path,
     client: &mut Option<Client>,
-    response: &mut Option<Vec<u8>>,
+    responses: &mut Vec<Vec<u8>>,
     evidence: &mut Vec<RawEvidence>,
     source_clock_start: Instant,
     use_process: bool,
@@ -272,34 +272,52 @@ fn exercise(
     }
     let mut scheduler = Scheduler::from_case(case, Instant::now()).map_err(Failure::harness)?;
     let Action::HoldHttpResponse { actor, .. } = &case.schedule.arm;
-    let Fixture::Http { request, .. } = case
+    let Fixture::Http {
+        request,
+        subsequent,
+        ..
+    } = case
         .fixture(actor)
         .map_err(|error| Failure::harness(error.to_string()))?
     else {
         return Err(Failure::harness("HTTP hold fixture is unavailable"));
     };
-    let request_bytes = format!(
-        "{} {} HTTP/1.1\r\nContent-Length: {}\r\n\r\n{}",
-        request.method,
-        request.path,
-        request.body.len(),
-        request.body
-    )
-    .into_bytes();
+    let requests: Vec<Vec<u8>> = std::iter::once(request)
+        .chain(subsequent.iter().map(|exchange| &exchange.request))
+        .map(|request| {
+            format!(
+                "{} {} HTTP/1.1\r\nContent-Length: {}\r\n\r\n{}",
+                request.method,
+                request.path,
+                request.body.len(),
+                request.body
+            )
+            .into_bytes()
+        })
+        .collect();
+    let request_count = requests.len();
     let address = fixture.address();
-    let client_timeout = Duration::from_millis(case.deadlines_ms.scenario);
+    let client_timeout_ms = case
+        .deadlines_ms
+        .scenario
+        .checked_add(case.deadlines_ms.observation)
+        .ok_or_else(|| Failure::harness("synthetic client deadline overflow"))?;
+    let client_timeout = Duration::from_millis(client_timeout_ms);
     let mut held_source_at = None;
     *client = Some(if use_process {
         let input = output.join("synthetic-request-input");
-        fs::write(&input, &request_bytes)
-            .map_err(|error| Failure::harness(format!("write synthetic request: {error}")))?;
+        fs::write(
+            &input,
+            serde_json::to_vec(&requests).map_err(|error| Failure::harness(error.to_string()))?,
+        )
+        .map_err(|error| Failure::harness(format!("write synthetic request: {error}")))?;
         let executable = std::env::current_exe()
             .map_err(|error| Failure::harness(format!("locate synthetic process: {error}")))?;
         Client::Process(
             Command::new(executable)
                 .arg("internal-synthetic-client")
                 .arg(address.to_string())
-                .arg(case.deadlines_ms.scenario.to_string())
+                .arg(client_timeout_ms.to_string())
                 .arg(&input)
                 .arg(output.join("synthetic-response"))
                 .stdin(Stdio::null())
@@ -310,7 +328,7 @@ fn exercise(
         Client::Thread(
             thread::Builder::new()
                 .name("rtjam-synthetic-client".to_owned())
-                .spawn(move || synthetic_client(address, &request_bytes, client_timeout))
+                .spawn(move || synthetic_sequence(address, &requests, client_timeout))
                 .map_err(|error| Failure::harness(format!("start synthetic client: {error}")))?,
         )
     });
@@ -323,10 +341,21 @@ fn exercise(
             )
             .map_err(|error| Failure::harness(format!("journal synthetic process: {error}")))?;
     }
+    let mut observation_deadline = None;
+    let mut requests_seen = 0usize;
     loop {
-        let deadline = scheduler
-            .next_deadline()
-            .ok_or_else(|| Failure::harness("scheduler became terminal without a result"))?;
+        let deadline = match observation_deadline {
+            Some(end) => end,
+            None => scheduler
+                .next_deadline()
+                .ok_or_else(|| Failure::harness("scheduler became terminal without a result"))?,
+        };
+        if Instant::now() >= deadline && observation_deadline.is_some() {
+            return Err(Failure {
+                code: ResultCode::CaseTimeout,
+                reason: "HTTP observation deadline expired".into(),
+            });
+        }
         if let Some(Client::Process(process)) = client {
             if let Some(status) = process
                 .try_wait()
@@ -345,21 +374,36 @@ fn exercise(
         let decision = match fixture.recv_timeout(wait) {
             Ok(FixtureEvent::Observation(observation)) => {
                 let receipt_at = Instant::now();
-                let decision = scheduler.observe(&observation.event, receipt_at);
-                if observation.event.kind == EventKind::HttpResponseHeld {
+                let decision = if observation_deadline.is_none() {
+                    scheduler.observe(&observation.event, receipt_at)
+                } else {
+                    None
+                };
+                let Action::HoldHttpResponse { request_id, .. } = &case.schedule.arm;
+                let is_held_exchange =
+                    observation.event.correlation_id.as_deref() == Some(request_id);
+                if observation.event.kind == EventKind::HttpResponseHeld && is_held_exchange {
                     held_source_at = Some(observation.at);
                 }
                 let raw = match observation.raw {
                     Some(bytes) => {
-                        let name = match observation.event.kind {
-                            EventKind::HttpRequestReceived => "request.bin",
+                        let (prefix, index) = match observation.event.kind {
+                            EventKind::HttpRequestReceived => {
+                                requests_seen += 1;
+                                ("request", requests_seen)
+                            }
                             EventKind::HttpResponseReleased => {
-                                *response = Some(bytes.clone());
-                                "response.bin"
+                                responses.push(bytes.clone());
+                                ("response", responses.len())
                             }
                             _ => return Err(Failure::harness("unexpected raw fixture event")),
                         };
-                        let blob = write_blob(output, name, &bytes).map_err(|error| {
+                        let name = if request_count == 1 {
+                            format!("{prefix}.bin")
+                        } else {
+                            format!("{prefix}-{index:02}.bin")
+                        };
+                        let blob = write_blob(output, &name, &bytes).map_err(|error| {
                             Failure::harness(format!("write raw evidence: {error}"))
                         })?;
                         evidence.push(blob);
@@ -378,7 +422,7 @@ fn exercise(
                         }),
                     )
                     .map_err(|error| Failure::harness(format!("journal fixture event: {error}")))?;
-                if observation.event.kind == EventKind::HttpResponseReleased {
+                if observation.event.kind == EventKind::HttpResponseReleased && is_held_exchange {
                     if let Release::Elapsed {
                         milliseconds,
                         tolerance_ms,
@@ -450,7 +494,13 @@ fn exercise(
                 evidence.push(blob);
                 return Err(Failure::harness(format!("HTTP fixture: {reason}")));
             }
-            Err(RecvTimeoutError::Timeout) => scheduler.poll(Instant::now()),
+            Err(RecvTimeoutError::Timeout) => {
+                if observation_deadline.is_none() {
+                    scheduler.poll(Instant::now())
+                } else {
+                    None
+                }
+            }
             Err(RecvTimeoutError::Disconnected) => {
                 return Err(Failure::harness("HTTP fixture event channel closed"))
             }
@@ -481,10 +531,17 @@ fn exercise(
                     .map_err(|error| {
                         Failure::harness(format!("journal release confirmation: {error}"))
                     })?;
-                break;
+                observation_deadline = Some(
+                    Instant::now()
+                        .checked_add(Duration::from_millis(case.deadlines_ms.observation))
+                        .ok_or_else(|| Failure::harness("observation deadline overflow"))?,
+                );
             }
             Some(Decision::Failed { code, reason }) => return Err(Failure { code, reason }),
             None => {}
+        }
+        if observation_deadline.is_some() && responses.len() == request_count {
+            break;
         }
     }
     for expectation in &case.expectations {
@@ -512,14 +569,35 @@ pub(crate) fn synthetic_client(
     if response.len() > 1024 * 1024 + 16 * 1024 {
         return Err(io::Error::other("synthetic client response exceeded limit"));
     }
+
     Ok(response)
+}
+
+pub(crate) fn synthetic_sequence(
+    address: SocketAddr,
+    requests: &[Vec<u8>],
+    timeout: Duration,
+) -> io::Result<Vec<Vec<u8>>> {
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .ok_or_else(|| io::Error::other("synthetic client deadline overflow"))?;
+    requests
+        .iter()
+        .map(|request| {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(io::Error::other("synthetic client deadline expired"));
+            }
+            synthetic_client(address, request, remaining)
+        })
+        .collect()
 }
 
 fn join_client(
     client: Client,
     timeout: Duration,
     output: &Path,
-) -> io::Result<io::Result<Vec<u8>>> {
+) -> io::Result<io::Result<Vec<Vec<u8>>>> {
     let end = Instant::now()
         .checked_add(timeout)
         .ok_or_else(|| io::Error::other("client cleanup deadline overflow"))?;
@@ -531,6 +609,7 @@ fn join_client(
             if let Some(status) = process.try_wait()? {
                 return Ok(if status.success() {
                     fs::read(output.join("synthetic-response"))
+                        .and_then(|bytes| serde_json::from_slice(&bytes).map_err(io::Error::other))
                 } else {
                     Err(io::Error::other(format!(
                         "synthetic process exited: {status}"

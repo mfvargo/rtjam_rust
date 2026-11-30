@@ -5,8 +5,8 @@ a narrow version 1 JSON case descriptor and provides test-only scheduler,
 journal, lease, audio and local peer primitives. It is separate from the
 product Cargo package and does not depend on product code. The runner CLI
 supports descriptor validation, fixture and peer self-tests, fixture-only Docker
-`run` and single-case host-audio `run-audio` paths, a synthetic audio probe,
-and audio recovery:
+`run` and single-case host-audio `run-audio` paths, synthetic audio and network
+identity probes, and audio recovery:
 
 ```sh
 cargo run --manifest-path tools/client-regression/runner/Cargo.toml -- \
@@ -30,6 +30,17 @@ The image digest is Docker's local `sha256` image ID without the prefix, not
 a mutable tag. Startup includes Docker operations and remote copies; size
 the case's startup budget accordingly. A missing image or mismatched artifact
 is not a pass.
+
+`network-probe` takes the same arguments as `run` and requires an image with
+`iproute2`. It adds only `NET_ADMIN` to its network-disabled container for a
+root setup operation; the container and synthetic worker run as UID/GID
+65534 with no-new-privileges. It checks that veth is already loaded before
+creating interfaces, inspects the isolated topology and routes, and records
+the selected MAC in the supervisor journal. This is a network identity
+experiment, not a client or audio test. The
+[probe Dockerfile](../../tools/client-regression/runner/Dockerfile.network-probe)
+uses a local mutable base and unpinned packages and is not a reproducible suite
+image.
 
 Successful validation means **only** that the descriptor parses and satisfies
 the current static checks. The command separately reports execution blockers;
@@ -89,8 +100,9 @@ exchange may also specify a `request_id`; when omitted it defaults to the
 hold's ID. The hold names exactly one scripted exchange, including a later
 exchange when the initial ID is explicit. Other exchanges are answered
 immediately. The fixture adapter correlates each request and response with its
-own ID; the existing case executor does not yet run sequences, so cases
-declaring them remain blocked.
+own ID. The fixture-only executor drives the entire ordered sequence with
+synthetic traffic, waits for all responses after the scheduled release, and
+retains a separate raw request and response for each exchange.
 
 Optional named actors declare a role and implementation identity, readiness,
 local endpoints and connections. An `rtjam_sound` actor uses the case's
@@ -100,8 +112,13 @@ paired test Loopback PCMs. The future runner must generate `settings.json`
 in that working directory and resolve dynamically allocated ports into local
 URLs; the descriptor does not accept arbitrary external hosts or shell
 commands. The client's MAC is obtained from its network environment, not from
-`settings.json`. Provisioning the declared synthetic MAC in an isolated
-namespace remains unimplemented; `--network none` alone does not provide it.
+`settings.json`. `--network none` alone does not provide it.
+The experimental fixture-only `network-probe` command provisions two inactive
+namespace-local veth endpoints with the declared MAC and validates the
+topology and the reference MAC selector before running the synthetic worker.
+It is separate from `run` and does not launch the client. A fixture-only
+probe passed on `genie1` with verified container removal; real-client MAC
+provisioning remains blocked until integrated with the client worker.
 Only one `rtjam_sound` actor is allowed in this loopback-only namespace because
 the product binds UDP port `9991`.
 
@@ -210,8 +227,8 @@ runner journal and hashed raw evidence, and verifies peer shutdown. Its
 terminal result is scoped to the synthetic check, not client parity.
 
 These are library and adapter interfaces, not case-driven WebSocket or UDP
-execution. HTTP cases can describe subsequent exchanges, but the case worker
-does not execute them yet. The current WebSocket peer does not
+execution. HTTP sequences run only with a synthetic client, not the product.
+The current WebSocket peer does not
 implement multiple simultaneous clients, reconnect, or the planned correlated
 multi-actor event example. The example's separate peer and client connections
 therefore require additional integration. UDP cases and client port `9991`
@@ -337,6 +354,13 @@ sudo -A /path/to/rtjam-regression-runner audio-probe \
   /path/to/fixture-case.json /path/to/new-output-dir \
   /path/to/manifest.json /path/to/artifact sequence
 ```
+
+`network-audio-probe` accepts the same arguments and additionally provisions
+and verifies the synthetic network identity before the audio probe. It retains
+the same audio lease and recovery precautions and requires the network probe
+image and isolation described above. On `genie1`, a sequence run verified
+both 512-frame synthetic captures, the case MAC, clock progression, container
+removal and timer restoration. It does not execute the product or case schedule.
 
 Phases are `markers`, `swapped`, `silence-a`, `silence-b`, `sequence`, and
 `parameters-exact`. The fixture-only case supplies the pinned image and

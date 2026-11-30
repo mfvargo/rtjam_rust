@@ -270,6 +270,7 @@ fn inspect_isolation(
     value: &Value,
     image: &str,
     audio: Option<&VirtualAudioObservation>,
+    network_probe: bool,
 ) -> Result<(), Failure> {
     let container = value
         .as_array()
@@ -287,6 +288,28 @@ fn inspect_isolation(
         return Err(Failure::blocked(
             "container inspection did not establish the requested isolation",
         ));
+    }
+    let additions = host["CapAdd"].as_array();
+    if network_probe {
+        if container["Config"]["User"].as_str() != Some("65534:65534")
+            || !additions.is_some_and(|caps| {
+                caps.len() == 1 && matches!(caps[0].as_str(), Some("NET_ADMIN" | "CAP_NET_ADMIN"))
+            })
+            || !host["SecurityOpt"].as_array().is_some_and(|options| {
+                options.iter().any(|option| {
+                    matches!(
+                        option.as_str(),
+                        Some("no-new-privileges" | "no-new-privileges:true")
+                    )
+                })
+            })
+        {
+            return Err(Failure::blocked(
+                "network probe capabilities or user differ from the requested isolation",
+            ));
+        }
+    } else if !(host["CapAdd"].is_null() || additions.is_some_and(Vec::is_empty)) {
+        return Err(Failure::blocked("unexpected container capabilities"));
     }
     let devices = host["Devices"].as_array();
     match audio {
@@ -322,6 +345,188 @@ fn inspect_isolation(
     Ok(())
 }
 
+fn validate_network_topology(
+    links: &Value,
+    ipv4_routes: &Value,
+    ipv6_routes: &Value,
+    mac: &str,
+) -> Result<(), Failure> {
+    let links = links
+        .as_array()
+        .ok_or_else(|| Failure::blocked("invalid network address inspection"))?;
+    if links.len() != 3 {
+        return Err(Failure::blocked(
+            "network namespace has unexpected interfaces",
+        ));
+    }
+    let find = |name: &str| {
+        links
+            .iter()
+            .find(|link| link["ifname"].as_str() == Some(name))
+    };
+    let loopback = find("lo").ok_or_else(|| Failure::blocked("loopback interface is missing"))?;
+    let loopback_addresses = loopback["addr_info"]
+        .as_array()
+        .ok_or_else(|| Failure::blocked("loopback addresses are unavailable"))?;
+    if loopback["link_type"] != "loopback"
+        || loopback["address"] != "00:00:00:00:00:00"
+        || !loopback["flags"]
+            .as_array()
+            .is_some_and(|flags| flags.iter().any(|flag| flag == "UP"))
+        || !loopback_addresses.iter().any(|address| {
+            address["family"] == "inet"
+                && address["local"] == "127.0.0.1"
+                && address["prefixlen"] == 8
+        })
+        || loopback_addresses.iter().any(|address| {
+            !matches!(
+                (
+                    address["family"].as_str(),
+                    address["local"].as_str(),
+                    address["prefixlen"].as_u64()
+                ),
+                (Some("inet"), Some("127.0.0.1"), Some(8))
+                    | (Some("inet6"), Some("::1"), Some(128))
+            )
+        })
+    {
+        return Err(Failure::blocked(
+            "loopback interface has unexpected addresses",
+        ));
+    }
+    for (name, peer) in [("rtjam0", "rtjam1"), ("rtjam1", "rtjam0")] {
+        let link = find(name).ok_or_else(|| Failure::blocked("test interface is missing"))?;
+        let peer_link =
+            find(peer).ok_or_else(|| Failure::blocked("test interface peer is missing"))?;
+        let peer_matches = link["link"].as_str() == Some(peer)
+            || (link["link_index"].as_u64().is_some()
+                && link["link_index"] == peer_link["ifindex"]);
+        if !peer_matches
+            || link["linkinfo"]["info_kind"] != "veth"
+            || link["link_type"] != "ether"
+            || link["address"].as_str() != Some(mac)
+            || !link["link_netnsid"].is_null()
+            || !link["master"].is_null()
+            || !link["flags"]
+                .as_array()
+                .is_some_and(|flags| !flags.iter().any(|flag| flag == "UP"))
+            || !link["addr_info"].as_array().is_some_and(Vec::is_empty)
+        {
+            return Err(Failure::blocked(
+                "test interfaces are not an inactive local pair",
+            ));
+        }
+    }
+    for (routes, ipv6) in [(ipv4_routes, false), (ipv6_routes, true)] {
+        let routes = routes
+            .as_array()
+            .ok_or_else(|| Failure::blocked("invalid network route inspection"))?;
+        if routes.iter().any(|route| {
+            route["dev"] != "lo"
+                || !route["gateway"].is_null()
+                || !route["via"].is_null()
+                || if ipv6 {
+                    route["type"] != "local" || route["dst"] != "::1"
+                } else {
+                    !matches!(route["type"].as_str(), Some("local" | "broadcast"))
+                        || !matches!(
+                            route["dst"].as_str(),
+                            Some("127.0.0.0/8" | "127.0.0.1" | "127.255.255.255")
+                        )
+                }
+        }) {
+            return Err(Failure::blocked(
+                "network namespace has a non-loopback route",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn provision_network(
+    docker: &mut Docker<'_>,
+    container: &str,
+    mac: &str,
+    startup: Instant,
+) -> Result<(), Failure> {
+    docker
+        .command(
+            &["exec", container, "/usr/bin/test", "-d", "/sys/module/veth"],
+            startup,
+        )
+        .map_err(|error| {
+            if error.code == ResultCode::CaseTimeout || CANCELLED.load(Ordering::SeqCst) {
+                error
+            } else {
+                Failure::blocked(format!(
+                    "veth driver not observed; refusing host module autoload: {}",
+                    error.reason
+                ))
+            }
+        })?;
+    docker.command(
+        &[
+            "exec",
+            "--user",
+            "0:0",
+            container,
+            "/usr/sbin/ip",
+            "link",
+            "add",
+            "name",
+            "rtjam0",
+            "address",
+            mac,
+            "type",
+            "veth",
+            "peer",
+            "name",
+            "rtjam1",
+            "address",
+            mac,
+        ],
+        startup,
+    )?;
+    let inspect = |docker: &mut Docker<'_>, args: &[&str]| -> Result<Value, Failure> {
+        let mut command = vec!["exec", container, "/usr/sbin/ip", "-j"];
+        command.extend_from_slice(args);
+        let output = docker.command(&command, startup)?;
+        serde_json::from_str(&output)
+            .map_err(|error| Failure::harness(format!("invalid ip JSON: {error}")))
+    };
+    let links = inspect(docker, &["-details", "address", "show"])?;
+    let ipv4 = inspect(docker, &["-4", "route", "show", "table", "all"])?;
+    let ipv6 = inspect(docker, &["-6", "route", "show", "table", "all"])?;
+    validate_network_topology(&links, &ipv4, &ipv6, mac)?;
+    let result = docker.command(
+        &[
+            "exec",
+            container,
+            "/tmp/runner.bin",
+            "internal-verify-mac",
+            "/tmp/case.json",
+        ],
+        startup,
+    )?;
+    let result: Value = serde_json::from_str(&result)
+        .map_err(|error| Failure::harness(format!("invalid MAC verification result: {error}")))?;
+    if result["reference_selected_mac"].as_str() != Some(mac) {
+        return Err(Failure::blocked(
+            "reference MAC selection differs from the case",
+        ));
+    }
+    docker
+        .journal
+        .record(
+            "runner",
+            "network_identity_verified",
+            &json!({"selected_mac": mac, "links": links, "ipv4_routes": ipv4, "ipv6_routes": ipv6,
+            "client_executed": false}),
+        )
+        .map_err(|error| Failure::harness(format!("journal network identity: {error}")))?;
+    Ok(())
+}
+
 /// Run a fixture-only case in a disposable, device-free Docker container.
 pub fn run(
     input: &[u8],
@@ -329,7 +534,17 @@ pub fn run(
     manifest: &Path,
     artifact: &Path,
 ) -> io::Result<TerminalResult> {
-    run_mode(input, output, manifest, artifact, false, None)
+    run_mode(input, output, manifest, artifact, false, None, false)
+}
+
+/// Prove a synthetic MAC and loopback-only topology without running the product.
+pub fn run_network_probe(
+    input: &[u8],
+    output: &Path,
+    manifest: &Path,
+    artifact: &Path,
+) -> io::Result<TerminalResult> {
+    run_mode(input, output, manifest, artifact, false, None, true)
 }
 
 /// Run a fixture-only, single-case audio suite on the local Docker host.
@@ -340,7 +555,7 @@ pub fn run_audio(
     artifact: &Path,
 ) -> io::Result<TerminalResult> {
     host_audio::require_root()?;
-    run_mode(input, output, manifest, artifact, true, None)
+    run_mode(input, output, manifest, artifact, true, None, false)
 }
 
 /// Exercise synthetic audio workers inside the same leased host lifecycle.
@@ -352,7 +567,19 @@ pub fn run_audio_probe(
     phase: Phase,
 ) -> io::Result<TerminalResult> {
     host_audio::require_root()?;
-    run_mode(input, output, manifest, artifact, true, Some(phase))
+    run_mode(input, output, manifest, artifact, true, Some(phase), false)
+}
+
+/// Exercise the audio probe with the isolated synthetic network identity.
+pub fn run_network_audio_probe(
+    input: &[u8],
+    output: &Path,
+    manifest: &Path,
+    artifact: &Path,
+    phase: Phase,
+) -> io::Result<TerminalResult> {
+    host_audio::require_root()?;
+    run_mode(input, output, manifest, artifact, true, Some(phase), true)
 }
 
 /// Recover a stale local audio suite described by the durable host intent.
@@ -497,6 +724,7 @@ fn run_mode(
     artifact: &Path,
     audio_enabled: bool,
     audio_phase: Option<Phase>,
+    network_probe: bool,
 ) -> io::Result<TerminalResult> {
     let case = Case::from_json(input).map_err(io::Error::other)?;
     let blockers = case.execution_blockers();
@@ -511,6 +739,8 @@ fn run_mode(
         &output.join("journal.jsonl"),
         if audio_phase.is_some() {
             "audio-probe"
+        } else if network_probe {
+            "network-probe"
         } else {
             "container-run"
         },
@@ -531,6 +761,16 @@ fn run_mode(
     let mut audio_session: Option<HostAudioSession> = None;
     let mut uncertain_audio_intent = false;
     let active = (|| -> Result<Outcome, Failure> {
+        if network_probe {
+            docker
+                .journal
+                .record(
+                    "runner",
+                    "network_identity_probe_scope",
+                    &json!({"product_client_executed": false, "synthetic_process_only": true}),
+                )
+                .map_err(|error| Failure::harness(error.to_string()))?;
+        }
         if let Some(phase) = audio_phase {
             docker
                 .journal
@@ -670,6 +910,14 @@ fn run_mode(
             "--security-opt".into(),
             "no-new-privileges".into(),
         ];
+        if network_probe {
+            create.extend([
+                "--cap-add".into(),
+                "NET_ADMIN".into(),
+                "--user".into(),
+                "65534:65534".into(),
+            ]);
+        }
         if let Some(session) = &audio_session {
             create.extend([
                 "--group-add".into(),
@@ -700,6 +948,7 @@ fn run_mode(
             &value,
             &image,
             audio_session.as_ref().map(|session| &session.observation),
+            network_probe,
         )?;
         docker
             .journal
@@ -770,6 +1019,9 @@ fn run_mode(
                 &json!({"container_id": id}),
             )
             .map_err(|e| Failure::harness(e.to_string()))?;
+        if network_probe {
+            provision_network(&mut docker, &id, &case.environment.synthetic_mac, startup)?;
+        }
         let total = case
             .deadlines_ms
             .startup
@@ -956,15 +1208,15 @@ mod tests {
             "HostConfig": {"NetworkMode": "none", "Privileged": false, "Devices": null, "CapDrop": ["ALL"]},
             "Mounts": []
         }]);
-        assert!(inspect_isolation(&info, &image, None).is_ok());
+        assert!(inspect_isolation(&info, &image, None, false).is_ok());
         info[0]["HostConfig"]["NetworkMode"] = json!("host");
-        assert!(inspect_isolation(&info, &image, None).is_err());
+        assert!(inspect_isolation(&info, &image, None, false).is_err());
         info[0]["HostConfig"]["NetworkMode"] = json!("none");
         info[0]["Mounts"] = json!([{"Source": "/host"}]);
-        assert!(inspect_isolation(&info, &image, None).is_err());
+        assert!(inspect_isolation(&info, &image, None, false).is_err());
         info[0]["Mounts"] = json!([]);
         info[0]["Image"] = json!("sha256:different");
-        assert!(inspect_isolation(&info, &image, None).is_err());
+        assert!(inspect_isolation(&info, &image, None, false).is_err());
     }
 
     #[test]
@@ -992,12 +1244,87 @@ mod tests {
             },
             "Mounts": []
         }]);
-        assert!(inspect_isolation(&info, &image, Some(&audio)).is_ok());
+        assert!(inspect_isolation(&info, &image, Some(&audio), false).is_ok());
+        info[0]["Config"] = json!({"User": "65534:65534"});
+        info[0]["HostConfig"]["CapAdd"] = json!(["NET_ADMIN"]);
+        info[0]["HostConfig"]["SecurityOpt"] = json!(["no-new-privileges"]);
+        assert!(inspect_isolation(&info, &image, Some(&audio), true).is_ok());
         info[0]["HostConfig"]["Devices"][0]["PathOnHost"] = json!("/dev/snd/controlC0");
-        assert!(inspect_isolation(&info, &image, Some(&audio)).is_err());
+        assert!(inspect_isolation(&info, &image, Some(&audio), true).is_err());
         info[0]["HostConfig"]["Devices"][0]["PathOnHost"] = json!("/dev/snd/controlC1");
         info[0]["HostConfig"]["GroupAdd"] = json!(["30"]);
-        assert!(inspect_isolation(&info, &image, Some(&audio)).is_err());
+        assert!(inspect_isolation(&info, &image, Some(&audio), true).is_err());
+    }
+
+    #[test]
+    fn network_probe_requires_only_net_admin_and_unprivileged_actor() {
+        let image = format!("sha256:{}", "a".repeat(64));
+        let mut info = json!([{
+            "Image": image, "Config": {"User": "65534:65534"}, "Mounts": [],
+            "HostConfig": {
+                "NetworkMode": "none", "Privileged": false, "Devices": null,
+                "CapDrop": ["ALL"], "CapAdd": ["CAP_NET_ADMIN"],
+                "SecurityOpt": ["no-new-privileges"]
+            }
+        }]);
+        assert!(inspect_isolation(&info, &image, None, true).is_ok());
+        assert!(inspect_isolation(&info, &image, None, false).is_err());
+        info[0]["Config"]["User"] = json!("0:0");
+        assert!(inspect_isolation(&info, &image, None, true).is_err());
+        info[0]["Config"]["User"] = json!("65534:65534");
+        info[0]["HostConfig"]["CapAdd"] = json!(["CAP_NET_ADMIN", "CAP_SYS_ADMIN"]);
+        assert!(inspect_isolation(&info, &image, None, true).is_err());
+        info[0]["HostConfig"]["CapAdd"] = json!(["CAP_NET_ADMIN"]);
+        info[0]["HostConfig"]["SecurityOpt"] = json!([]);
+        assert!(inspect_isolation(&info, &image, None, true).is_err());
+    }
+
+    #[test]
+    fn network_topology_rejects_external_interfaces_and_routes() {
+        let mac = "02:00:00:00:00:01";
+        let links = json!([
+            {"ifname":"lo","link_type":"loopback","address":"00:00:00:00:00:00","flags":["UP"],"addr_info":[
+                {"family":"inet","local":"127.0.0.1","prefixlen":8},
+                {"family":"inet6","local":"::1","prefixlen":128}]},
+            {"ifindex":2,"ifname":"rtjam0","link":"rtjam1","linkinfo":{"info_kind":"veth"},"link_type":"ether","address":mac,"flags":[],"addr_info":[]},
+            {"ifindex":3,"ifname":"rtjam1","link":"rtjam0","linkinfo":{"info_kind":"veth"},"link_type":"ether","address":mac,"flags":[],"addr_info":[]}
+        ]);
+        let ipv4 = json!([{"type":"local","dst":"127.0.0.1","dev":"lo"}]);
+        let ipv6 = json!([{"type":"local","dst":"::1","dev":"lo"}]);
+        assert!(validate_network_topology(&links, &ipv4, &ipv6, mac).is_ok());
+        let mut outside = links.clone();
+        outside[1]["link"] = json!("lo");
+        assert!(validate_network_topology(&outside, &ipv4, &ipv6, mac).is_err());
+        outside = links.clone();
+        outside[1]["link_netnsid"] = json!(0);
+        assert!(validate_network_topology(&outside, &ipv4, &ipv6, mac).is_err());
+        outside = links.clone();
+        outside[1]["address"] = json!("02:00:00:00:00:02");
+        assert!(validate_network_topology(&outside, &ipv4, &ipv6, mac).is_err());
+        outside = links.clone();
+        outside[1]["flags"] = json!(["UP"]);
+        assert!(validate_network_topology(&outside, &ipv4, &ipv6, mac).is_err());
+        outside = links.clone();
+        outside[1]["addr_info"] = json!([{"family":"inet","local":"10.0.0.2","prefixlen":24}]);
+        assert!(validate_network_topology(&outside, &ipv4, &ipv6, mac).is_err());
+        outside = links.clone();
+        outside
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"ifname":"eth0"}));
+        assert!(validate_network_topology(&outside, &ipv4, &ipv6, mac).is_err());
+        let mut routes = ipv4.clone();
+        routes
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"dst":"default","dev":"rtjam0","gateway":"10.0.0.1"}));
+        assert!(validate_network_topology(&links, &routes, &ipv6, mac).is_err());
+        let mut routes = ipv6.clone();
+        routes
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"dst":"default","dev":"lo","type":"unicast"}));
+        assert!(validate_network_topology(&links, &ipv4, &routes, mac).is_err());
     }
 
     #[test]

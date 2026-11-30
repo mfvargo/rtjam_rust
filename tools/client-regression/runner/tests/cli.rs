@@ -38,6 +38,18 @@ fn unsupported_execution_and_missing_file_fail() {
 }
 
 #[test]
+fn internal_mac_check_rejects_a_missing_case() {
+    let output = Command::new(env!("CARGO_BIN_EXE_rtjam-regression-runner"))
+        .args(["internal-verify-mac", "missing-case.json"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("network identity verification failed")
+    );
+}
+
+#[test]
 fn parameter_probe_rejects_physical_or_unknown_device_before_opening() {
     let output = Command::new(env!("CARGO_BIN_EXE_rtjam-pcm-parameters"))
         .args([
@@ -92,6 +104,70 @@ fn fixture_self_test_runs_the_script_and_retains_evidence() {
     for name in ["journal.jsonl", "request.bin", "response.bin"] {
         fs::remove_file(directory.join(name)).unwrap();
     }
+    fs::remove_dir(directory).unwrap();
+}
+
+#[test]
+fn fixture_self_test_executes_a_later_held_http_exchange() {
+    let unique = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let directory = std::env::temp_dir().join(format!(
+        "rtjam-cli-sequence-{}-{unique}",
+        std::process::id()
+    ));
+    fs::create_dir(&directory).unwrap();
+    let mut case: serde_json::Value = serde_json::from_slice(
+        &fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/examples/duration-hold.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    case["fixtures"][0]["request_id"] = serde_json::json!("registration");
+    case["fixtures"][0]["subsequent"] = serde_json::json!([{
+        "request_id": "p".repeat(128),
+        "request": {"method": "PUT", "path": "/ping", "body": "{}"},
+        "response": {"status": 200, "body": "{\"ok\":true}"}
+    }]);
+    case["schedule"]["arm"]["request_id"] = serde_json::json!("p".repeat(128));
+    case["schedule"]["release"]["milliseconds"] = 20.into();
+    case["schedule"]["release"]["tolerance_ms"] = 500.into();
+    case["expectations"][0]["event"]["correlation_id"] = serde_json::json!("p".repeat(128));
+    let case_path = directory.join("case.json");
+    fs::write(&case_path, serde_json::to_vec(&case).unwrap()).unwrap();
+    let output_path = directory.join("output");
+    let output = Command::new(env!("CARGO_BIN_EXE_rtjam-regression-runner"))
+        .arg("fixture-self-test")
+        .arg(&case_path)
+        .arg(&output_path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(fs::read(output_path.join("request-02.bin"))
+        .unwrap()
+        .starts_with(b"PUT /ping "));
+    assert!(fs::read(output_path.join("response-02.bin"))
+        .unwrap()
+        .ends_with(b"{\"ok\":true}"));
+    for name in [
+        "journal.jsonl",
+        "request-01.bin",
+        "response-01.bin",
+        "request-02.bin",
+        "response-02.bin",
+    ] {
+        fs::remove_file(output_path.join(name)).unwrap();
+    }
+    fs::remove_dir(output_path).unwrap();
+    fs::remove_file(case_path).unwrap();
     fs::remove_dir(directory).unwrap();
 }
 
@@ -266,7 +342,7 @@ fn client_case_is_reported_blocked_before_creating_output() {
     assert_eq!(result["result"]["cleanup"]["status"], "not_allocated");
     assert!(!output_path.exists());
 
-    for mode in ["run", "run-audio"] {
+    for mode in ["run", "run-audio", "network-probe"] {
         let output = Command::new(env!("CARGO_BIN_EXE_rtjam-regression-runner"))
             .arg(mode)
             .arg(case)
@@ -280,20 +356,25 @@ fn client_case_is_reported_blocked_before_creating_output() {
         assert_eq!(result["result"]["outcome"]["code"], "blocked");
         assert!(!output_path.exists());
     }
-    let output = Command::new(env!("CARGO_BIN_EXE_rtjam-regression-runner"))
-        .arg("audio-probe")
-        .arg(case)
-        .arg(&output_path)
-        .arg("missing-manifest")
-        .arg("missing-artifact")
-        .arg("sequence")
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(result["scope"], "synthetic_audio_probe");
-    assert_eq!(result["result"]["outcome"]["code"], "blocked");
-    assert!(!output_path.exists());
+    for (mode, scope) in [
+        ("audio-probe", "synthetic_audio_probe"),
+        ("network-audio-probe", "synthetic_network_audio_probe"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rtjam-regression-runner"))
+            .arg(mode)
+            .arg(case)
+            .arg(&output_path)
+            .arg("missing-manifest")
+            .arg("missing-artifact")
+            .arg("sequence")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["scope"], scope);
+        assert_eq!(result["result"]["outcome"]["code"], "blocked");
+        assert!(!output_path.exists());
+    }
 }
 
 #[test]

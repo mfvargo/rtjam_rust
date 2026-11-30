@@ -183,16 +183,18 @@ pub fn synthetic(
             "synthetic process timeout must be positive",
         ));
     }
-    let response = fixture_selftest::synthetic_client(
-        address,
-        &fs::read(request_path)?,
-        Duration::from_millis(timeout),
-    )?;
+    let requests: Vec<Vec<u8>> =
+        serde_json::from_slice(&fs::read(request_path)?).map_err(io::Error::other)?;
+    if requests.is_empty() || requests.len() > 64 {
+        return Err(io::Error::other("invalid synthetic request sequence"));
+    }
+    let response =
+        fixture_selftest::synthetic_sequence(address, &requests, Duration::from_millis(timeout))?;
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(response_path)?;
-    file.write_all(&response)?;
+    serde_json::to_writer(&mut file, &response).map_err(io::Error::other)?;
     file.sync_all()
 }

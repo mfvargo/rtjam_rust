@@ -1,13 +1,13 @@
 use rtjam_regression_runner::audio_probe::Phase;
 use rtjam_regression_runner::{
-    fixture_selftest, peer_selftest, supervisor, worker, Case, ResultCode,
+    fixture_selftest, network_identity, peer_selftest, supervisor, worker, Case, ResultCode,
 };
 use std::env;
 use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: rtjam-regression-runner validate <case.json> | fixture-self-test <case.json> <new-output-dir> | peer-self-test <new-output-dir> | run|run-audio <case.json> <new-output-dir> <manifest.json> <artifact> | audio-probe <case.json> <new-output-dir> <manifest.json> <artifact> <phase> | audio-recover <new-output-dir> [--confirm-absent]";
+const USAGE: &str = "usage: rtjam-regression-runner validate <case.json> | fixture-self-test <case.json> <new-output-dir> | peer-self-test <new-output-dir> | run|run-audio|network-probe <case.json> <new-output-dir> <manifest.json> <artifact> | audio-probe|network-audio-probe <case.json> <new-output-dir> <manifest.json> <artifact> <phase> | audio-recover <new-output-dir> [--confirm-absent]";
 
 fn main() -> ExitCode {
     match run() {
@@ -52,7 +52,13 @@ fn run() -> Result<ExitCode, String> {
             .map(|()| ExitCode::SUCCESS)
             .map_err(|error| format!("internal audio probe failed: {error}"));
     }
-    if command == "audio-probe" {
+    if command == "audio-probe" || command == "network-audio-probe" {
+        let network = command == "network-audio-probe";
+        let scope = if network {
+            "synthetic_network_audio_probe"
+        } else {
+            "synthetic_audio_probe"
+        };
         let case_path = args.next().ok_or("missing case path")?;
         let output = args.next().ok_or("missing output directory")?;
         let manifest = args.next().ok_or("missing manifest")?;
@@ -72,7 +78,7 @@ fn run() -> Result<ExitCode, String> {
             println!(
                 "{}",
                 serde_json::json!({
-                    "scope": "synthetic_audio_probe",
+                    "scope": scope,
                     "result": {
                         "outcome": {"code": "blocked", "reason": blockers.join("; ")},
                         "prior_outcome": null,
@@ -84,7 +90,12 @@ fn run() -> Result<ExitCode, String> {
         }
         let _signals = supervisor::SignalGuard::install()
             .map_err(|error| format!("install cancellation handlers: {error}"))?;
-        let result = supervisor::run_audio_probe(
+        let run = if network {
+            supervisor::run_network_audio_probe
+        } else {
+            supervisor::run_audio_probe
+        };
+        let result = run(
             &input,
             Path::new(&output),
             Path::new(&manifest),
@@ -92,10 +103,7 @@ fn run() -> Result<ExitCode, String> {
             phase,
         )
         .map_err(|error| format!("audio probe failed: {error}"))?;
-        println!(
-            "{}",
-            serde_json::json!({"scope": "synthetic_audio_probe", "result": result})
-        );
+        println!("{}", serde_json::json!({"scope": scope, "result": result}));
         return Ok(match result.outcome.code {
             ResultCode::Passed => ExitCode::SUCCESS,
             ResultCode::Blocked => ExitCode::from(2),
@@ -139,6 +147,16 @@ fn run() -> Result<ExitCode, String> {
             .map_err(|error| format!("internal worker failed: {error}"))?;
         return Ok(ExitCode::SUCCESS);
     }
+    if command == "internal-verify-mac" {
+        let case = args.next().ok_or("missing internal case path")?;
+        if args.next().is_some() {
+            return Err("too many internal MAC verification arguments".into());
+        }
+        let mac = network_identity::verify(Path::new(&case))
+            .map_err(|error| format!("network identity verification failed: {error}"))?;
+        println!("{}", serde_json::json!({"reference_selected_mac": mac}));
+        return Ok(ExitCode::SUCCESS);
+    }
     if command == "internal-synthetic-client" {
         let address = args.next().ok_or("missing synthetic address")?;
         let timeout = args.next().ok_or("missing synthetic timeout")?;
@@ -169,6 +187,7 @@ fn run() -> Result<ExitCode, String> {
             | (Some("fixture-self-test"), Some(_), None, None)
             | (Some("run"), Some(_), Some(_), Some(_))
             | (Some("run-audio"), Some(_), Some(_), Some(_))
+            | (Some("network-probe"), Some(_), Some(_), Some(_))
     ) {
         return Err(USAGE.to_owned());
     }
@@ -213,13 +232,23 @@ fn run() -> Result<ExitCode, String> {
                 ExitCode::FAILURE
             })
         }
-        (Some(mode @ ("run" | "run-audio")), Some(output), Some(manifest), Some(artifact)) => {
+        (
+            Some(mode @ ("run" | "run-audio" | "network-probe")),
+            Some(output),
+            Some(manifest),
+            Some(artifact),
+        ) => {
+            let scope = match mode {
+                "run-audio" => "audio_suite_fixture_only",
+                "network-probe" => "network_identity_probe",
+                _ => "fixture_only",
+            };
             let blockers = case.execution_blockers();
             if !blockers.is_empty() {
                 println!(
                     "{}",
                     serde_json::json!({
-                        "scope": if mode == "run-audio" { "audio_suite_fixture_only" } else { "fixture_only" },
+                        "scope": scope,
                         "result": {
                             "outcome": {"code": "blocked", "reason": blockers.join("; ")},
                             "prior_outcome": null,
@@ -231,10 +260,10 @@ fn run() -> Result<ExitCode, String> {
             }
             let _signals = supervisor::SignalGuard::install()
                 .map_err(|error| format!("install cancellation handlers: {error}"))?;
-            let run = if mode == "run-audio" {
-                supervisor::run_audio
-            } else {
-                supervisor::run
+            let run = match mode {
+                "run-audio" => supervisor::run_audio,
+                "network-probe" => supervisor::run_network_probe,
+                _ => supervisor::run,
             };
             let result = run(
                 &input,
@@ -243,10 +272,7 @@ fn run() -> Result<ExitCode, String> {
                 Path::new(&artifact),
             )
             .map_err(|error| format!("runner failed: {error}"))?;
-            println!(
-                "{}",
-                serde_json::json!({"scope": if mode == "run-audio" { "audio_suite_fixture_only" } else { "fixture_only" }, "result": result})
-            );
+            println!("{}", serde_json::json!({"scope": scope, "result": result}));
             Ok(match result.outcome.code {
                 ResultCode::Passed => ExitCode::SUCCESS,
                 ResultCode::Blocked => ExitCode::from(2),

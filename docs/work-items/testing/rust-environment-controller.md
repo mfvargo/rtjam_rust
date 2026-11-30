@@ -157,7 +157,8 @@ evidence or require manual container recovery. See the
   lease, resolve virtual devices, retain recovery state, set and restore the
   loopback timer, and attach only the needed virtual devices to the disposable
   container. Keep execution offline by default and do not mount unrelated host
-  resources. The trusted host has no audio workload to protect.
+  resources. Reassess existing host audio workloads before changing audio
+  state; the previously assumed absence of such workloads was contradicted.
 - **Done when:** on the approved host, normal completion and an interrupted
   run both leave a usable or explicitly recoverable timer/container state;
   concurrent cooperating suites cannot claim the same resources. Verify
@@ -249,7 +250,7 @@ unexpected traffic, raw wire observations and teardown. The runner's
 one journal and hashed evidence; see the
 [current-state contract](../../architecture/client-regression-runner.md#synthetic-client-facing-peer-interfaces).
 This is not a real-client run or the full T04/T06 inventories. WebSocket and
-UDP are not yet case-driven, HTTP case sequences are not yet executed,
+UDP are not yet case-driven, HTTP case sequences run only with synthetic traffic,
 and the event example's separate client and peer connections need the later
 multi-connection extension before that example can execute. Keep those
 capabilities blocked until their actual runner integration exists.
@@ -276,15 +277,60 @@ The HTTP adapter also supports holding a later scripted exchange, while an
 earlier registration completes; validation rejects a WebSocket release trigger
 when registration is at or after the held exchange. This permits a separate
 single-client event-case design without using a synthetic continue event; it
-does not implement the existing multi-connection example or execute sequences.
+does not implement the existing multi-connection example. The fixture-only
+worker now executes HTTP sequences with a synthetic client, collecting each
+exchange and allowing the hold on the initial or a later response.
 Synthetic tests exercise these primitives; no real client has been launched
-through the runner. Remaining work is to
-provision and verify the declared synthetic MAC in the isolated container,
+through the runner. Remaining work is to integrate the supervisor's synthetic
+MAC provisioning into the real-client path,
 wire the verified artifact and client process into the worker and journal,
 integrate case-driven audio workers and peer events with the scheduler, and
 verify whole-container cleanup. The planned event example also needs its
 multi-connection WebSocket peer. Keep real-client, audio and WebSocket case
 capabilities blocked until these paths are executable and verified.
+
+A fixture-only Docker run on `genie1` exercised registration followed by a
+held ping, using the reference artifact for identity staging only. The 50 ms
+hold measured 505.989 ms within its 1,500 ms tolerance; request/response
+ordering, four raw-evidence hashes, a single terminal result and container
+cleanup were verified. This is not a real-client or audio run.
+An isolated, device-free network probe confirmed that the existing spike image
+has neither `ip` nor `busybox`; it has `setpriv` and only the loopback
+interface under `--network none`. The probe was removed and its absence
+verified. A subsequent manual, device-free network proof used a separate image
+with `iproute2` and two inactive veth ends with the same case MAC, both inside
+the `--network none` namespace. The reference executable selected the declared
+MAC as an unprivileged user. Its first startup then panicked because the image
+lacked system CA certificates; after adding `ca-certificates`, it selected the
+same MAC and retried registration against an intentionally unavailable
+loopback endpoint until the 15-second timeout. Neither run reached successful
+registration, WebSocket or audio startup. Both containers were removed and
+their absence verified.
+
+The certificate-enabled probe image ID was
+`sha256:e287ae72e31e18929bcfebd6863b8073c3a3f451468ef51df1c5633ad1e088ed`.
+its local mutable base and unpinned apt packages do not establish a
+reproducible runtime image. The separate fixture-only `network-probe` supervisor path passed on
+`genie1` using that image, checked the inactive same-namespace pair, loopback
+routes and selected MAC, ran the synthetic HTTP worker, and verified container
+removal with one terminal result. The first attempt blocked because the
+topology check expected a numeric peer index while the actual `ip` output
+reported the peer name; its container was also removed and the validation
+was corrected. Both journals are retained in the session workspace. These
+synthetic results must not be treated as a client case.
+
+A read-only host process check found an existing `rtjam_sound -i hw:USB -o
+hw:USB` workload, contradicting the earlier no-audio-workload assumption. The
+user identified it as a remnant and stopped its `rtjam-jack.service`. A
+subsequent check found the service inactive, no `rtjam_sound` process, no
+virtual PCM owners and no active audio recovery intent. A combined
+`network-audio-probe` then ran on `genie1` under the existing audio lease with
+the same isolated synthetic MAC. The sequence probe passed with both 512-frame
+captures independently checked against their recorded hashes and expected
+samples, clock progression, one terminal result, container removal and
+restoration of the previously empty timer. This is still synthetic; it does not
+run the case schedule or the product client. Its journal and raw captures are
+retained in the session workspace.
 
 ### 8. Execute and replay the E06 cases on the host (E06)
 
@@ -316,7 +362,7 @@ capabilities blocked until these paths are executable and verified.
   liveness. Release-gate calibration and five planned reference replays remain
   later work (E08), not a claim made by this slice.
 
-**Next task:** Task 6. E07 diagnostics, E08 longer continuity/soak and the
+**Next task:** Task 7. E07 diagnostics, E08 longer continuity/soak and the
 remaining regression inventory follow the slice unless a prerequisite above
 specifically requires part of them.
 
@@ -606,13 +652,12 @@ confirmation.
 ## Trusted-host lifecycle and recovery
 
 - Resolve test-only `Loopback`/`Dummy` identities and actual device nodes;
-  check the clock and timer source, and avoid assuming card indices. The host
-  has no audio workload to protect.
+  check the clock and timer source, and avoid assuming card indices. Assess
+  possible effects on existing host audio workloads before mutation.
 - Coordinate cooperating suites so they do not contend for the same virtual
   PCM and timer. Record enough state to identify a stale suite and restore the
   timer after interruption; report unresolved cleanup rather than silently
-  reusing a broken environment. Do not design around hostile tests or
-  non-cooperating audio workloads.
+  reusing a broken environment. Do not disturb unrelated audio workloads.
 - Separate initial module provisioning from suite execution. Stop the
   suite-owned container and clock, restore the timer, and retain the original
   failure alongside any cleanup failure. On a crash, inspect the retained

@@ -12,6 +12,7 @@ fn next(fixture: &WebsocketFixture, incoming: &mut Vec<u8>) -> Event {
                 ..
             } => incoming.extend(raw),
             FixtureEvent::Wire { .. } => {}
+            FixtureEvent::Telemetry { .. } => panic!("unexpected telemetry"),
             FixtureEvent::Unexpected { reason, .. } | FixtureEvent::Failure { reason, .. } => {
                 panic!("{reason}")
             }

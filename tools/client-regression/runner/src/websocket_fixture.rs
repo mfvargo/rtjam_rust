@@ -16,6 +16,10 @@ pub enum FixtureEvent {
         raw: Vec<u8>,
         at: Instant,
     },
+    Telemetry {
+        text: String,
+        at: Instant,
+    },
     Unexpected {
         reason: String,
         at: Instant,
@@ -97,7 +101,11 @@ impl WebsocketFixture {
             outbound,
             deadline: timeout,
         };
-        let peer = WebSocketPeer::start(*port, script)?;
+        let peer = WebSocketPeer::start_with_telemetry(
+            *port,
+            script,
+            case.stream_probe.as_ref().map(|stream| stream.room.clone()),
+        )?;
         Ok(Self {
             peer,
             actor: actor.to_owned(),
@@ -136,6 +144,7 @@ impl WebsocketFixture {
             websocket::Event::Wire { incoming, raw, at } => {
                 FixtureEvent::Wire { incoming, raw, at }
             }
+            websocket::Event::Telemetry { text, at } => FixtureEvent::Telemetry { text, at },
             websocket::Event::Unexpected { reason, at } => FixtureEvent::Unexpected { reason, at },
             websocket::Event::Failure { reason, at } => FixtureEvent::Failure { reason, at },
         };

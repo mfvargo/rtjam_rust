@@ -50,8 +50,9 @@ WebSocket fixture, and one audio fixture. It supports an elapsed HTTP hold or
 an observed client WebSocket message following one declared fixture send.
 For the latter, `send_after_http_hold` names a literal sent message; it is
 queued after the held-response observation, and source timestamps must order
-hold, send, client trigger and release. It rejects extra actors, test drivers,
-other outbound messages and unsupported event-release shapes before allocation.
+hold, send, client trigger and release. The streaming case additionally
+schedules its declared mute after the baseline. It rejects extra actors, test
+drivers, undeclared outbound messages and unsupported release shapes before allocation.
 The client must use
 `hw:Loopback,1,0` capture and `hw:Loopback,1,1` playback. The example
 duration descriptor's placeholder image digest must be replaced with a
@@ -64,10 +65,11 @@ The worker starts the verified executable after fixture readiness, observes
 HTTP/WebSocket events and the elapsed hold, and starts the feeder and recorder
 after ALSA control reports aggregate opens in the corresponding directions.
 Those counts do not identify an owner or subdevice, and a competing
-non-cooperating host process could race the lease. A recorded capture is not
-an audio assertion: the worker reports its nonzero-sample count but does not
-assert signal quality, room connection, or audio continuity. A pass means
-only the declared event observations and capture completed with cleanup.
+non-cooperating host process could race the lease. In the hold-only cases a
+recorded capture is not an audio assertion: a pass means only declared event
+observations and capture completed with cleanup. The separate streaming case
+adds the explicit signal and connection checks below, not a long-duration
+continuity guarantee.
 
 On `genie1`, the final runner SHA-256
 `9779b1e99dc72ac5fec7669f062a03e5eef26b83a599ecd48b091c918dcbe7e8`
@@ -138,6 +140,9 @@ examples describe real-client cases. Normal `run` remains blocked for both;
 the elapsed example can be used with `client-probe` after supplying the image.
 The multi-actor event example remains unsupported; the single-client Primus
 event example above is supported by `client-probe`.
+The [client streaming example](../../tools/client-regression/runner/examples/client-stream.json)
+is also supported by `client-probe` after supplying the host image digest; it
+uses the explicitly limited streaming contract described below.
 Their image digest and the event example's scripted-peer digest are
 placeholders. Their reference manifest digest identifies the local baseline
 captured in [reference build notes](runtime-and-development.md#reference-client-artifact);
@@ -197,6 +202,7 @@ input with an initial frame index. `audio_ready` means the fixture is armed;
 [audio_fixture.rs](../../tools/client-regression/runner/src/audio_fixture.rs)
 contains an initial case-derived clock, feeder and recorder primitive. It
 can activate feeding separately from recording, or activate both together,
+and can drain playback before starting a delayed capture window. It
 streams the requested number of raw frames to a hashed file, and reports
 errors and bounded shutdown. Split activation permits the client worker to feed
 client capture before waiting for client playback; it does not itself detect
@@ -301,6 +307,16 @@ provides:
   Its independently parsed 28-byte header uses big-endian integers. The
   540-byte stereo golden test checks header offsets, planar samples and
   corruption without importing the product codec.
+- A separate [bounded UDP stream peer](../../tools/client-regression/peers/rtjam_peer/src/udp_stream.rs)
+  records received and sent datagrams with monotonic timestamps and addresses.
+  It accepts explicit sends and can reply to each packet from a specified
+  loopback sender using one or two alternating literal packets with an
+  incrementing sequence.
+  Evidence capacity, invalid datagrams, unexpected senders, deadline expiry,
+  and undelivered queued sends are reported as failures; the datagram that
+  exceeds capacity is retained in addition to the configured record limit.
+  The experimental streaming client probe persists its datagrams and index;
+  the peer alone does not detect kernel-level packet loss.
 
 The peers bind IPv4 loopback only. WebSocket and UDP use a single overall
 deadline; HTTP uses a deadline for each step. Controls and event queues are
@@ -311,13 +327,52 @@ starts all three, exercises them with synthetic local clients, records a single
 runner journal and hashed raw evidence, and verifies peer shutdown. Its
 terminal result is scoped to the synthetic check, not client parity.
 
-These library interfaces support the narrow case-driven HTTP and WebSocket
-client probe described above; case-driven UDP execution is not implemented.
-The current WebSocket peer does not
+These library interfaces support the narrow case-driven HTTP, WebSocket and
+streaming client probes described above. The current WebSocket peer does not
 implement multiple simultaneous clients, reconnect, or the planned correlated
 multi-actor event example. The example's separate peer and client connections
-therefore require additional integration. UDP cases remain future work; the
-single-client network namespace isolates its fixed port `9991`.
+therefore require additional integration. General UDP scripts remain future
+work; the single-client network namespace isolates its fixed port `9991`.
+
+### Experimental real-client streaming case
+
+The optional `stream_probe` in the example is deliberately narrow: one client
+with local monitoring disabled, a one-second cable-A capture, a post-registration
+HTTP hold, and literal WebSocket user messages for `RoomChange` (21) and left
+`MuteToRoom` (36). The room name and UDP port/IDs must agree with the
+registration response and commands. The UDP peer binds IPv4 loopback, accepts
+only `127.0.0.1:9991`, and sends one 128-frame stereo reply per received
+packet. It alternates independently specified +0.25/-0.25 left samples and
+zero right samples; its remote ID is distinct from the client. The
+token-named WebSocket control room is not the UDP audio room. The peer accepts
+only named-room `UnitChatRobot` level and ping telemetry outside the ordered
+script and preserves raw WebSocket chunks.
+
+The worker starts draining playback when the client opens it, waits for UDP
+traffic and the declared warmup, then records exactly 48,000 stereo S16LE
+frames. Both the first outgoing datagram and completion of the marked capture
+must fall within the declared connect budget. A literal mute is sent after the
+declared baseline; post-settle status must report connected, left muted and
+the injected remote player. The independent PCM check requires at least 90%
+of frames in the expected ±8192 stereo range, both polarities, and the
+128-frame alternating marker in at least 90% of local 1,024-frame windows.
+Windows are re-aligned so one short discontinuity does not invalidate later
+audio. The UDP check uses separate baseline and post-mute windows: each needs
+at least 300 packets/s, no more than 5% sequence breaks, and an active right
+channel. Baseline left/right markers must be active and complementary; after
+mute at least 99% of left samples must be the encoded zero. The active-channel
+thresholds, polarity and minimum RMS are defined in
+[client_stream.rs](../../tools/client-regression/runner/src/client_stream.rs).
+Unit negative controls reject silence, wrong marker timing, channel
+corruption/swap and mute leak. These are first-slice criteria, not a calibrated
+release-gate tolerance or a long-duration continuity guarantee.
+
+UDP datagrams and their monotonic index, PCM, WebSocket/HTTP wire, status,
+process logs, identities, outcome and cleanup are retained with hashes in the
+existing journal. Normal `run` remains blocked for this capability. Two fresh
+reference runs on `genie1` passed with verified cleanup; the controller plan
+records their identities, metrics and evidence. This does not claim
+interoperability with a live Nation2 server or a full broadcast-server mock.
 
 The Docker `run` path supports that same fixture-only vocabulary. It verifies
 the manifest digest and role, the selected artifact digest, and the local
@@ -424,7 +479,7 @@ client/audio behavior oracle. HTTP request `body_match: "json"` describes
 structural JSON equality, necessary because object key order is not reliable.
 It is implemented for HTTP fixtures; exact matching remains the default.
 
-The descriptor vocabulary is intentionally limited: no UDP script, full
+The descriptor vocabulary is intentionally limited: no general UDP script, full
 configuration matrix, arbitrary actor executable, or broader suite cases are
 implemented. General actor supervision, WebSocket observations and virtual
 audio remain blocked for normal `run`; only the narrow experimental client
@@ -655,8 +710,8 @@ remain available for review.
   do not yet provide case-driven client audio fixtures.
 
 The [controller work item](../work-items/testing/rust-environment-controller.md)
-owns the remaining schema work, supervisor and host-lifecycle expansion,
-streaming audio port, fixture integration, and client vertical slice. Neither
+owns remaining schema work, supervisor and host-lifecycle expansion, general
+fixture integration and longer-duration client cases. Neither
 the result types nor successful fixture tests are a terminal client test result.
 Keep fixture adapters and oracles independent of product implementation and
 retain T02 as the single lifecycle and journal owner.

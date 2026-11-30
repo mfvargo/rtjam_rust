@@ -233,6 +233,7 @@ pub struct AudioFixture {
     ready: Arc<AtomicBool>,
     activate: Arc<AtomicBool>,
     capture: Arc<AtomicBool>,
+    record: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     events: mpsc::Receiver<AudioEvent>,
     worker: Option<JoinHandle<io::Result<()>>>,
@@ -278,10 +279,12 @@ impl AudioFixture {
         let ready = Arc::new(AtomicBool::new(false));
         let activate = Arc::new(AtomicBool::new(false));
         let capture = Arc::new(AtomicBool::new(false));
+        let record = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
         let (sender, events) = mpsc::channel();
         let worker_activate = activate.clone();
         let worker_capture = capture.clone();
+        let worker_record = record.clone();
         let worker_stop = stop.clone();
         let worker_ready = ready.clone();
         let worker = thread::Builder::new()
@@ -295,6 +298,7 @@ impl AudioFixture {
                     &worker_ready,
                     &worker_activate,
                     &worker_capture,
+                    &worker_record,
                     &worker_stop,
                     &sender,
                     probe.unwrap_or_default(),
@@ -335,6 +339,7 @@ impl AudioFixture {
             ready,
             activate,
             capture,
+            record,
             stop,
             events,
             worker: Some(worker),
@@ -364,6 +369,11 @@ impl AudioFixture {
 
     /// Begin recording once the client's playback endpoint is ready.
     pub fn activate_capture(&self) -> io::Result<()> {
+        self.activate_capture_drain()?;
+        self.begin_recording()
+    }
+
+    pub fn activate_capture_drain(&self) -> io::Result<()> {
         if !self.ready.load(Ordering::Acquire)
             || self.stop.load(Ordering::Acquire)
             || !self.activate.load(Ordering::Acquire)
@@ -372,6 +382,19 @@ impl AudioFixture {
         }
         if self.capture.swap(true, Ordering::AcqRel) {
             return Err(io::Error::other("audio capture already activated"));
+        }
+        Ok(())
+    }
+
+    pub fn begin_recording(&self) -> io::Result<()> {
+        if !self.ready.load(Ordering::Acquire)
+            || self.stop.load(Ordering::Acquire)
+            || !self.capture.load(Ordering::Acquire)
+        {
+            return Err(io::Error::other("audio capture drain is not active"));
+        }
+        if self.record.swap(true, Ordering::AcqRel) {
+            return Err(io::Error::other("audio recording already started"));
         }
         Ok(())
     }
@@ -554,6 +577,7 @@ fn run(
     ready: &AtomicBool,
     activate: &AtomicBool,
     capture: &AtomicBool,
+    record: &AtomicBool,
     stop: &AtomicBool,
     sender: &mpsc::Sender<AudioEvent>,
     options: ProbeOptions,
@@ -640,6 +664,7 @@ fn run(
             ready,
             activate,
             capture,
+            record,
             stop,
             sender,
             options,
@@ -677,6 +702,7 @@ fn run(
         ready,
         activate,
         capture,
+        record,
         stop,
         sender,
         options,
@@ -714,6 +740,7 @@ fn run_stream(
     ready: &AtomicBool,
     activate: &AtomicBool,
     capture_active: &AtomicBool,
+    recording: &AtomicBool,
     stop: &AtomicBool,
     sender: &mpsc::Sender<AudioEvent>,
     options: ProbeOptions,
@@ -829,7 +856,7 @@ fn run_stream(
                         }
                     }
                 }
-                if capture_active.load(Ordering::Acquire) && capture.is_none() && !capture_done {
+                if recording.load(Ordering::Acquire) && capture.is_none() && !capture_done {
                     capture = Some(match buffered_capture.take() {
                         Some(capture) => capture,
                         None => Capture::create(&output, spec.capture_frames)?,
@@ -1077,6 +1104,7 @@ mod tests {
             ready: ready.clone(),
             activate,
             capture: capture.clone(),
+            record: Arc::new(AtomicBool::new(false)),
             stop,
             events,
             worker: Some(worker),
@@ -1101,6 +1129,7 @@ mod tests {
             ready: Arc::new(AtomicBool::new(true)),
             activate: Arc::new(AtomicBool::new(false)),
             capture: Arc::new(AtomicBool::new(false)),
+            record: Arc::new(AtomicBool::new(false)),
             stop: Arc::new(AtomicBool::new(false)),
             events,
             worker: Some(thread::spawn(|| Ok(()))),
@@ -1112,12 +1141,36 @@ mod tests {
     }
 
     #[test]
+    fn recorder_can_drain_before_the_capture_window() {
+        let (_sender, events) = mpsc::channel();
+        let fixture = AudioFixture {
+            ready: Arc::new(AtomicBool::new(true)),
+            activate: Arc::new(AtomicBool::new(false)),
+            capture: Arc::new(AtomicBool::new(false)),
+            record: Arc::new(AtomicBool::new(false)),
+            stop: Arc::new(AtomicBool::new(false)),
+            events,
+            worker: Some(thread::spawn(|| Ok(()))),
+        };
+        assert!(fixture.begin_recording().is_err());
+        fixture.activate_feeder().unwrap();
+        fixture.activate_capture_drain().unwrap();
+        assert!(fixture.capture.load(Ordering::Acquire));
+        assert!(!fixture.record.load(Ordering::Acquire));
+        fixture.begin_recording().unwrap();
+        assert!(fixture.record.load(Ordering::Acquire));
+        assert!(fixture.begin_recording().is_err());
+        fixture.shutdown(Duration::from_secs(1)).unwrap();
+    }
+
+    #[test]
     fn shutdown_preserves_worker_failure() {
         let (_sender, events) = mpsc::channel();
         let fixture = AudioFixture {
             ready: Arc::new(AtomicBool::new(false)),
             activate: Arc::new(AtomicBool::new(false)),
             capture: Arc::new(AtomicBool::new(false)),
+            record: Arc::new(AtomicBool::new(false)),
             stop: Arc::new(AtomicBool::new(false)),
             events,
             worker: Some(thread::spawn(|| Err(io::Error::other("PCM failure")))),

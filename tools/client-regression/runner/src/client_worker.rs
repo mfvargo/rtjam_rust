@@ -1,6 +1,7 @@
 //! Experimental single-client hold cases, run only inside the supervised container.
 use crate::audio_fixture::{AudioEvent, AudioFixture, ProbeOptions, StudyOptions};
 use crate::client_actor::ClientProcess;
+use crate::client_stream;
 use crate::evidence::write_blob;
 use crate::fixture_selftest::Recorder;
 use crate::http_fixture::{FixtureEvent as HttpEvent, HttpFixture};
@@ -9,6 +10,7 @@ use crate::schedule::{Decision, Scheduler};
 use crate::websocket_fixture::{FixtureEvent as WsEvent, WebsocketFixture};
 use crate::{Action, Case, Event, EventKind, Expectation, Fixture, Release, ResultCode};
 use alsa::{ctl::Ctl, Direction};
+use rtjam_regression_peer::udp_stream::{Config as UdpConfig, Report as UdpReport, UdpStreamPeer};
 use rtjam_regression_peer::PeerExit;
 use serde_json::json;
 use std::collections::HashMap;
@@ -38,6 +40,7 @@ struct Resources {
     websocket: Option<WebsocketFixture>,
     audio: Option<AudioFixture>,
     client: Option<ClientProcess>,
+    udp: Option<UdpStreamPeer>,
 }
 
 pub(crate) fn execute(
@@ -51,9 +54,12 @@ pub(crate) fn execute(
     let mut outcome = match result {
         Ok(()) => Outcome {
             code: ResultCode::Passed,
-            reason:
+            reason: if case.stream_probe.is_some() {
+                "experimental real-client streaming observations matched".into()
+            } else {
                 "experimental real-client observations matched; audio usability is not asserted"
-                    .into(),
+                    .into()
+            },
         },
         Err(error) => Outcome {
             code: error.code,
@@ -107,6 +113,23 @@ pub(crate) fn execute(
                     if let Err(error) = recorded {
                         if recording_error.is_none() {
                             recording_error = Some(error);
+                        }
+                        if let Some(udp) = resources.udp.take() {
+                            match finish_udp(udp, output, journal, origin, remaining()) {
+                                Ok(report) => {
+                                    if let Some(error) = report.failure {
+                                        if outcome.code == ResultCode::Passed {
+                                            outcome = Outcome {
+                                                code: ResultCode::HarnessError,
+                                                reason: format!("UDP stream peer: {error}"),
+                                            };
+                                        }
+                                    }
+                                }
+                                Err(error) => {
+                                    cleanup_errors.push(format!("UDP cleanup/evidence: {error}"))
+                                }
+                            }
                         }
                     }
                     if log.dropped != 0 && outcome.code == ResultCode::Passed {
@@ -163,6 +186,18 @@ pub(crate) fn execute(
         }
     };
     Ok((outcome, cleanup))
+}
+
+fn finish_udp(
+    udp: UdpStreamPeer,
+    output: &Path,
+    journal: &mut dyn Recorder,
+    origin: Instant,
+    timeout: Duration,
+) -> io::Result<UdpReport> {
+    let report = udp.shutdown(timeout)?;
+    client_stream::persist(&report, output, journal, origin)?;
+    Ok(report)
 }
 
 fn record_peer_exit(
@@ -265,6 +300,28 @@ fn exercise(
         )
         .map_err(|e| Failure::harness(format!("start audio: {e}")))?,
     );
+    if let Some(stream) = &case.stream_probe {
+        let udp = UdpStreamPeer::start(
+            stream.udp_port,
+            UdpConfig {
+                expected_sender: "127.0.0.1:9991"
+                    .parse()
+                    .map_err(|e| Failure::harness(format!("UDP client address: {e}")))?,
+                reply: Some(stream.reply()),
+                max_records: 32_768,
+                deadline: Duration::from_millis(total_ms),
+            },
+        )
+        .map_err(|e| Failure::harness(format!("start UDP stream peer: {e}")))?;
+        journal
+            .record(
+                "udp",
+                "ready",
+                &json!({"address": udp.address().to_string()}),
+            )
+            .map_err(|e| Failure::harness(e.to_string()))?;
+        resources.udp = Some(udp);
+    }
     let http = resources.http.as_ref().unwrap();
     let ws = resources.websocket.as_ref().unwrap();
     let audio = resources.audio.as_ref().unwrap();
@@ -368,7 +425,9 @@ fn exercise(
     resources.client = Some(client);
     let mut feeder_started = false;
     let mut capture_started = false;
+    let mut recording_started = false;
     let mut captured = false;
+    let mut capture_at = None;
     let mut released = false;
     let mut held_at = None;
     let mut stimulus_at = None;
@@ -383,6 +442,10 @@ fn exercise(
         _ => return Err(Failure::harness("hold fixture is not HTTP")),
     };
     let mut http_closed = false;
+    let mut stream_first = None;
+    let mut mute_issued = false;
+    let mut mute_sent = None;
+    let mut status_after_mute = false;
     loop {
         if Instant::now() >= end {
             return Err(Failure {
@@ -437,10 +500,14 @@ fn exercise(
                 .map_err(|e| Failure::harness(e.to_string()))?;
         }
         if feeder_started && !capture_started && playback_free.1 + 1 == initial_playback.1 {
-            audio
-                .activate_capture()
-                .map_err(|e| Failure::harness(e.to_string()))?;
+            let activation = if case.stream_probe.is_some() {
+                audio.activate_capture_drain()
+            } else {
+                audio.activate_capture()
+            };
+            activation.map_err(|e| Failure::harness(e.to_string()))?;
             capture_started = true;
+            recording_started = case.stream_probe.is_none();
             journal
                 .record(
                     audio_id,
@@ -448,6 +515,69 @@ fn exercise(
                     &json!({"playback_free": playback_free.1, "playback_total": playback_free.0}),
                 )
                 .map_err(|e| Failure::harness(e.to_string()))?;
+        }
+        if let Some(stream) = &case.stream_probe {
+            let udp = resources
+                .udp
+                .as_ref()
+                .ok_or_else(|| Failure::harness("UDP stream peer missing"))?;
+            if udp.is_finished() {
+                return Err(Failure::harness(
+                    "UDP stream peer exited before observation completed",
+                ));
+            }
+            if stream_first.is_none() && udp.received_count() > 0 {
+                let first = Instant::now();
+                stream_first = Some(first);
+                journal
+                    .record(
+                        "udp",
+                        "first_packet_observed",
+                        &json!({"worker_monotonic_ns": first.duration_since(origin).as_nanos()}),
+                    )
+                    .map_err(|e| Failure::harness(e.to_string()))?;
+            }
+            if stream_first.is_none()
+                && stimulus_at.is_some_and(|sent| {
+                    Instant::now().duration_since(sent)
+                        >= Duration::from_millis(stream.connect_budget_ms)
+                })
+            {
+                return Err(Failure {
+                    code: ResultCode::BehaviorMismatch,
+                    reason: "no client UDP packet within connect budget".into(),
+                });
+            }
+            if let Some(first) = stream_first {
+                if capture_started
+                    && !recording_started
+                    && Instant::now().duration_since(first)
+                        >= Duration::from_millis(stream.warmup_ms)
+                {
+                    audio
+                        .begin_recording()
+                        .map_err(|e| Failure::harness(e.to_string()))?;
+                    recording_started = true;
+                    journal
+                        .record(
+                            audio_id,
+                            "steady_capture_issued",
+                            &json!({"after_first_ms": first.elapsed().as_millis()}),
+                        )
+                        .map_err(|e| Failure::harness(e.to_string()))?;
+                }
+                if !mute_issued
+                    && Instant::now().duration_since(first)
+                        >= Duration::from_millis(stream.baseline_ms)
+                {
+                    ws.send(&stream.mute_message)
+                        .map_err(|e| Failure::harness(format!("send mute command: {e}")))?;
+                    mute_issued = true;
+                    journal
+                        .record(ws_id, "mute_issued", &json!({"id": stream.mute_message}))
+                        .map_err(|e| Failure::harness(e.to_string()))?;
+                }
+            }
         }
         if !http_closed {
             match http.recv_timeout(Duration::ZERO) {
@@ -573,6 +703,15 @@ fn exercise(
                     }
                     stimulus_at = Some(at);
                 }
+                if case.stream_probe.as_ref().is_some_and(|stream| {
+                    event.kind == EventKind::WebsocketMessageSent
+                        && event.correlation_id.as_deref() == Some(stream.mute_message.as_str())
+                }) {
+                    if !mute_issued || stream_first.is_none_or(|first| at < first) {
+                        return Err(Failure::harness("mute sent before streaming"));
+                    }
+                    mute_sent = Some(at);
+                }
                 if matches!(&case.schedule.release, Release::ObservedEvent { event: trigger, .. } if trigger == &event)
                 {
                     if stimulus_at.is_none_or(|sent| at < sent) {
@@ -592,6 +731,25 @@ fn exercise(
                     .map_err(|e| Failure::harness(e.to_string()))?;
                 journal.record(ws_id, "websocket_wire", &json!({"incoming": incoming, "raw": blob, "source_monotonic_ns": at.duration_since(origin).as_nanos()}))
                     .map_err(|e| Failure::harness(e.to_string()))?;
+            }
+            Ok(WsEvent::Telemetry { text, at }) => {
+                let envelope: serde_json::Value = serde_json::from_str(&text)
+                    .map_err(|e| Failure::harness(format!("parse telemetry envelope: {e}")))?;
+                let message: serde_json::Value = serde_json::from_str(
+                    envelope["message"]
+                        .as_str()
+                        .ok_or_else(|| Failure::harness("telemetry message missing"))?,
+                )
+                .map_err(|e| Failure::harness(format!("parse telemetry message: {e}")))?;
+                journal.record(ws_id, "telemetry", &json!({"message": message, "source_monotonic_ns": at.duration_since(origin).as_nanos()}))
+                    .map_err(|e| Failure::harness(e.to_string()))?;
+                if let Some(stream) = &case.stream_probe {
+                    if mute_sent.is_some_and(|sent| at >= sent)
+                        && client_stream::is_post_mute_status(&message, stream.remote_id)
+                    {
+                        status_after_mute = true;
+                    }
+                }
             }
             Ok(WsEvent::Unexpected { reason, .. }) => {
                 return Err(Failure {
@@ -632,6 +790,7 @@ fn exercise(
                     .map_err(|e| Failure::harness(e.to_string()))?;
                 observed.push(event);
                 captured = true;
+                capture_at = Some(at);
             }
             Ok(AudioEvent::Failure { reason, .. }) => {
                 return Err(Failure::harness(format!("audio fixture: {reason}")))
@@ -659,7 +818,78 @@ fn exercise(
             && case.expectations.iter().all(|e| match e {
                 Expectation::EventOccurs { event, .. } => observed.contains(event),
             })
+            && case.stream_probe.as_ref().is_none_or(|stream| {
+                status_after_mute
+                    && mute_sent.is_some_and(|sent| {
+                        Instant::now().duration_since(sent)
+                            >= Duration::from_millis(stream.settle_ms + stream.muted_ms)
+                    })
+            })
         {
+            if let Some(stream) = &case.stream_probe {
+                let first = stream_first
+                    .ok_or_else(|| Failure::harness("missing first UDP observation"))?;
+                let mute = mute_sent.ok_or_else(|| Failure::harness("missing mute send"))?;
+                let connect =
+                    stimulus_at.ok_or_else(|| Failure::harness("missing connect send"))?;
+                let playback =
+                    capture_at.ok_or_else(|| Failure::harness("missing playback capture time"))?;
+                if !client_stream::within_connect_budget(
+                    connect,
+                    playback,
+                    stream.connect_budget_ms,
+                ) {
+                    return Err(Failure {
+                        code: ResultCode::BehaviorMismatch,
+                        reason: "usable playback was not captured within the connect budget".into(),
+                    });
+                }
+                let udp = resources
+                    .udp
+                    .take()
+                    .ok_or_else(|| Failure::harness("missing UDP peer"))?;
+                let report = finish_udp(
+                    udp,
+                    output,
+                    journal,
+                    origin,
+                    Duration::from_millis(case.deadlines_ms.teardown),
+                )
+                .map_err(|e| Failure::harness(format!("finish UDP: {e}")))?;
+                if let Some(error) = &report.failure {
+                    return Err(Failure::harness(format!("UDP peer: {error}")));
+                }
+                let first_packet = report
+                    .records
+                    .iter()
+                    .find(|r| r.direction == rtjam_regression_peer::udp_stream::Direction::Received)
+                    .ok_or_else(|| Failure::harness("missing recorded UDP packet"))?;
+                if !client_stream::within_connect_budget(
+                    connect,
+                    first_packet.at,
+                    stream.connect_budget_ms,
+                ) {
+                    return Err(Failure {
+                        code: ResultCode::BehaviorMismatch,
+                        reason: "client UDP connect budget exceeded".into(),
+                    });
+                }
+                let summary =
+                    client_stream::verify_udp(&report, stream, first, mute).map_err(|reason| {
+                        Failure {
+                            code: ResultCode::BehaviorMismatch,
+                            reason,
+                        }
+                    })?;
+                let pcm = std::fs::read(output.join("audio-capture.pcm"))
+                    .map_err(|e| Failure::harness(format!("read steady PCM: {e}")))?;
+                client_stream::verify_pcm(&pcm).map_err(|reason| Failure {
+                    code: ResultCode::BehaviorMismatch,
+                    reason,
+                })?;
+                journal.record("runner", "stream_verified", &json!({"udp": summary, "connect_ms": first_packet.at.duration_since(connect).as_millis(), "playback_ready_ms": playback.duration_since(connect).as_millis(), "status_after_mute": true}))
+                    .map_err(|e| Failure::harness(e.to_string()))?;
+            }
             return Ok(());
         }
         thread::sleep(Duration::from_millis(1));

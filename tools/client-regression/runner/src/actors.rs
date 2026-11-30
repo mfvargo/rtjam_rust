@@ -95,6 +95,14 @@ struct Audio {
 }
 
 impl Case {
+    pub(super) fn client_probe_no_loopback(&self) -> bool {
+        self.actors.len() == 1
+            && self.actors[0]
+                .client
+                .as_ref()
+                .is_some_and(|settings| settings.no_loopback)
+    }
+
     pub(crate) fn single_client_probe_info(&self) -> Result<(&str, &[Event]), &'static str> {
         if self.actors.len() != 1 {
             return Err("client probe requires exactly one actor");

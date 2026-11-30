@@ -9,6 +9,7 @@ pub mod audio_host;
 pub mod audio_pcm;
 pub mod audio_probe;
 pub mod client_actor;
+mod client_stream;
 mod client_worker;
 pub mod evidence;
 pub mod fixture_selftest;
@@ -72,6 +73,8 @@ pub struct Case {
     evidence: Vec<Evidence>,
     cleanup: Cleanup,
     deadlines_ms: Deadlines,
+    #[serde(default)]
+    stream_probe: Option<client_stream::StreamProbe>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -134,6 +137,7 @@ enum Capability {
     VirtualAudioV1,
     WebsocketPeerV1,
     HttpJsonMatchingV1,
+    UdpStreamingV1,
 }
 
 #[derive(Debug, Deserialize)]
@@ -343,6 +347,7 @@ enum Evidence {
     Websocket,
     Process,
     Audio,
+    Udp,
 }
 
 #[derive(Debug, Deserialize)]
@@ -398,6 +403,9 @@ impl Case {
                 Capability::RtjamClientV1 => "real client execution is not implemented",
                 Capability::VirtualAudioV1 => "virtual audio fixtures are not implemented",
                 Capability::WebsocketPeerV1 => "WebSocket fixtures are not implemented",
+                Capability::UdpStreamingV1 => {
+                    "UDP streaming is not implemented by the general runner"
+                }
             };
             blockers.push(reason);
         }
@@ -430,7 +438,7 @@ impl Case {
             _ => None,
         });
         match &self.schedule.release {
-            Release::Elapsed { .. } if scheduled_ws.is_some() => {
+            Release::Elapsed { .. } if scheduled_ws.is_some() && self.stream_probe.is_none() => {
                 blockers
                     .push("client probe WebSocket stimulus requires an observed WebSocket release");
             }
@@ -453,6 +461,9 @@ impl Case {
         for capability in &self.requires {
             if matches!(capability, Capability::TestDriverEventsV1) {
                 blockers.push("client probe does not run test drivers");
+            }
+            if matches!(capability, Capability::UdpStreamingV1) && self.stream_probe.is_none() {
+                blockers.push("UDP streaming requires a stream probe");
             }
         }
         if self.fixtures.len() != 3
@@ -485,7 +496,11 @@ impl Case {
             } => messages.iter().any(|message| {
                 Some(message.peer_actor.as_str()) != client_id
                     || (message.direction == WebsocketDirection::Sent
-                        && Some(message.id.as_str()) != send_after_http_hold.as_deref())
+                        && Some(message.id.as_str()) != send_after_http_hold.as_deref()
+                        && self
+                            .stream_probe
+                            .as_ref()
+                            .is_none_or(|stream| message.id != stream.mute_message))
             }),
             _ => false,
         }) {
@@ -771,6 +786,9 @@ impl Case {
         let evidence: HashSet<_> = self.evidence.iter().copied().collect();
         if evidence.len() != self.evidence.len() {
             return Err(invalid("duplicate evidence type"));
+        }
+        if let Some(stream) = &self.stream_probe {
+            stream.validate(self, &capabilities, &evidence)?;
         }
         if !evidence.contains(&Evidence::Journal) || !evidence.contains(&Evidence::Http) {
             return Err(invalid("HTTP hold requires journal and http evidence"));

@@ -7,6 +7,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 pub mod udp;
+pub mod udp_stream;
 pub mod websocket;
 
 const MAX_HEADER: usize = 16 * 1024;

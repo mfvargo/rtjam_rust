@@ -208,6 +208,9 @@ fn ws_event(
             websocket::Event::Sent { id, text, .. } => {
                 journal.record("websocket", "sent", &json!({"id": id, "text": text}))?
             }
+            websocket::Event::Telemetry { .. } => {
+                return Err(io::Error::other("unexpected telemetry in peer self-test"));
+            }
             websocket::Event::Unexpected { reason, .. }
             | websocket::Event::Failure { reason, .. } => {
                 return Err(io::Error::other(reason.clone()))

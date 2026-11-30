@@ -10,7 +10,8 @@ supervises required fixtures and the selected client artifact, applies
 case-defined stimuli/faults, records observations, and proves cleanup.
 
 The runner currently has a case validator, fixture-only self-test and
-fixture-only Docker supervisor and experimental real-client hold paths; see its
+fixture-only Docker supervisor and experimental real-client hold and streaming
+paths; see its
 [current-state contract](../../architecture/client-regression-runner.md).
 The full lifecycle and client suite are not implemented. Use the
 existing stable build environment and record the actual
@@ -37,10 +38,10 @@ substituting a fake success. Update the
 [current-state contract](../../architecture/client-regression-runner.md) as
 implemented behavior is verified.
 
-The first target is **E06**: two case-driven runs of the unmodified client,
+The first target was **E06**: two case-driven runs of the unmodified client,
 one with a duration hold and one with an observed-event release. It is not
-yet the broader **R02-6** regression slice, which also verifies WebSocket
-commands, UDP and audio behavior together. Task 9 covers that subsequent
+the broader **R02-6** regression slice, which also verifies WebSocket
+commands, UDP and audio behavior together. Task 9 now covers that subsequent
 milestone. Neither milestone alone establishes release-gate parity.
 Older suite handoffs refer to a dedicated VM; for these tasks use the trusted
 Docker-host lifecycle described here, without claiming it resets the host
@@ -477,7 +478,7 @@ and image `e287ae72e31e18929bcfebd6863b8073c3a3f451468ef51df1c5633ad1e088ed`.
 The image uses a mutable base and unpinned packages; matching recorded identity
 does not establish a reproducible build or release-gate parity.
 
-### 9. Complete the broader first regression slice (R02-6)
+### 9. Complete the broader first regression slice (R02-6) — complete
 
 - Extend the fixtures and independent oracles as necessary for local
   registration and WebSocket room/command traffic, marked two-channel ALSA
@@ -497,9 +498,70 @@ does not establish a reproducible build or release-gate parity.
   liveness. Release-gate calibration and five planned reference replays remain
   later work (E08), not a claim made by this slice.
 
-**Next task:** Task 9 establishes room/audio streaming with deterministic UDP
-observation and injection. Retain the silent E06 captures as evidence, not as a
-streaming verdict. After Task 9, assess audio continuity over a several-minute
+**Result:** On 2026-11-30, the case-driven experimental client probe ran the
+unchanged reference and a fresh replay on `genie1`. Both passed the declared
+8-second connection budget, complementary two-channel outbound marker, remote
+playback marker, measured left room mute, post-mute status and cleanup checks.
+The WebSocket fixture sent literal `RoomChange` (21) and `MuteToRoom` (36)
+user envelopes; the local UDP peer observed the client and injected sequenced
+128-frame remote audio. This is not a full broadcast-server mock or a live
+Nation2 integration.
+
+The two final attempts used reference SHA-256
+`42881cee8e7f6ee8905cb1dff991c7aae62af6750622b882102446e3f3f14d7b`,
+manifest `1f86dac708deb62264c04d327629a0efef00ae00100e448dbedbdc1bd44a0145`,
+runner `8add8f2d8baba199929a4e78fd21af696aa009c5162be977628243080721ab7f`,
+image `e287ae72e31e18929bcfebd6863b8073c3a3f451468ef51df1c5633ad1e088ed`,
+and product baseline `d8c81d1d99d1fbc640a17083be01d3a322ea5757`.
+Recorded host audio devices and negotiated fixture parameters matched across
+attempts. The image's mutable build inputs remain a reproducibility limitation.
+
+| Metric | Reference | Replay |
+| --- | ---: | ---: |
+| First client UDP packet after command | 2.064 ms | 2.649 ms |
+| Completed one-second marked playback capture after command | 2,050.515 ms | 2,039.464 ms |
+| UDP received / injected packets | 2,142 / 2,142 | 2,104 / 2,104 |
+| Baseline / post-mute observed packets | 827 / 563 | 826 / 563 |
+| Post-mute left zero samples | 72,064 / 72,064 | 72,064 / 72,064 |
+| Steady-window UDP sequence breaks | 0 / 0 | 0 / 0 |
+| Playback frames matching the phased marker | 48,000 / 48,000 | 48,000 / 48,000 |
+
+Both post-mute status messages reported connected, the left mute and the
+injected remote player. An independent verifier decoded retained WebSocket
+wire frames, UDP packet bytes and PCM, verified raw blob hashes and compared
+host audio parameters. It did not use product serialization or codec helpers.
+Both results reported verified container and host-audio cleanup.
+
+The first attempt was a retained `behavior_mismatch`: its initial oracle
+incorrectly assumed the outbound processed samples preserved the input's DC
+level. Raw packets instead showed a strong complementary signal (baseline
+left/right RMS approximately 1,943 encoded units), followed by an exactly
+muted left channel; the remote PCM contained ±8191 in both channels. The
+revised independent oracle checks complementary polarity, energy, packet
+rate, sequence and mute rather than that unsupported DC assumption. Synthetic
+negative controls reject silence, channel swap, wrong remote marker timing and
+mute leakage, while a brief playback gap remains acceptable. A second attempt
+passed the revised signal check; two subsequent runs additionally checked the
+remote marker's 128-frame timing and playback completion against the connect
+budget. After adding focused status negative controls, the final build ran the
+reference and replay again. Thresholds are not release-gate calibration.
+
+The session evidence archives have SHA-256 values:
+`e5aeb5e1194161c18e46e1429eb944047a3913daf6802933bf0a9f93e9a5a079`
+(first failed attempt),
+`9467338855ddbfac69de7550c968d71335f807d7fb3a69dfaf55195b575c8346`
+(second attempt),
+`4ebf63be7ceeefafcca84a3ea2bf5a0f930c0f9f6e02535a35bb62d473757a16`
+and
+`64b1a5518168cd68de11f9d9e019d3e4846894c387ad6918ad3c9dad1da3f2df`
+(earlier passing runs),
+`a42f964b9a0351e421ecb8c4d8ef26399775807241a38efc57fd12b1bf351a72`
+(final reference), and
+`bd25a8ce2ac3b20cc4ef1688920c9f1eedc72bca65a77d5dab937f0a1bd6cdee`
+(final replay). Host and local archive hashes matched. The files and independent
+verification script remain in the session's `client-task9` evidence directory.
+
+**Next task:** assess audio continuity over a several-minute
 steady-state observation, excluding the separately recorded startup interval
 from the continuity assertion and using a nonrepeating counter oracle.
 E08 owns that longer observation; it should report gaps/errors and duration,

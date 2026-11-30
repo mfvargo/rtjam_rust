@@ -66,6 +66,10 @@ pub enum Event {
         text: String,
         at: Instant,
     },
+    Telemetry {
+        text: String,
+        at: Instant,
+    },
     Unexpected {
         reason: String,
         at: Instant,
@@ -86,6 +90,14 @@ pub struct WebSocketPeer {
 
 impl WebSocketPeer {
     pub fn start(port: u16, script: Script) -> io::Result<Self> {
+        Self::start_with_telemetry(port, script, None)
+    }
+
+    pub fn start_with_telemetry(
+        port: u16,
+        script: Script,
+        telemetry_room: Option<String>,
+    ) -> io::Result<Self> {
         let mut ids = HashSet::new();
         if !script.path.starts_with('/')
             || script
@@ -93,6 +105,9 @@ impl WebSocketPeer {
                 .bytes()
                 .any(|b| b.is_ascii_control() || b == b' ')
             || script.deadline.is_zero()
+            || telemetry_room
+                .as_ref()
+                .is_some_and(|room| room.is_empty() || room.len() > 256)
             || Instant::now().checked_add(script.deadline).is_none()
             || script.expected.len() + script.outbound.len() > MAX_RULES
             || script.expected.iter().any(|rule| {
@@ -126,7 +141,14 @@ impl WebSocketPeer {
                         at: Instant::now(),
                     },
                 )?;
-                serve(listener, script, receiver, sender, worker_stop)
+                serve(
+                    listener,
+                    script,
+                    receiver,
+                    sender,
+                    worker_stop,
+                    telemetry_room,
+                )
             })?;
         Ok(Self {
             address,
@@ -256,6 +278,7 @@ fn serve(
     commands: Receiver<String>,
     events: SyncSender<Event>,
     stop: Arc<AtomicBool>,
+    telemetry_room: Option<String>,
 ) -> io::Result<()> {
     let end = Instant::now()
         .checked_add(script.deadline)
@@ -390,6 +413,19 @@ fn serve(
         }
         match socket.read_message() {
             Ok(Message::Text(text)) => {
+                if telemetry_room
+                    .as_ref()
+                    .is_some_and(|room| is_telemetry(&text, room))
+                {
+                    emit(
+                        &events,
+                        Event::Telemetry {
+                            text,
+                            at: Instant::now(),
+                        },
+                    )?;
+                    continue;
+                }
                 let Some(rule) = script.expected.get(next) else {
                     return failure(&events, "undeclared WebSocket text".into(), true);
                 };
@@ -405,6 +441,7 @@ fn serve(
                         true,
                     );
                 }
+
                 emit(
                     &events,
                     Event::Received {
@@ -430,5 +467,43 @@ fn serve(
                 return failure(&events, format!("WebSocket read: {error}"), unexpected);
             }
         }
+    }
+}
+
+fn is_telemetry(text: &str, room: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+        return false;
+    };
+    if value["event"] != "say" || value["room"] != room {
+        return false;
+    }
+    let Some(message) = value["message"].as_str() else {
+        return false;
+    };
+    let Ok(message) = serde_json::from_str::<serde_json::Value>(message) else {
+        return false;
+    };
+    message["speaker"] == "UnitChatRobot"
+        && (message["levelEvent"].is_object() || message["websockPing"].is_object())
+}
+
+#[cfg(test)]
+mod telemetry_tests {
+    use super::*;
+
+    #[test]
+    fn telemetry_is_limited_to_the_named_room_and_known_messages() {
+        let valid = r#"{"event":"say","room":"synthetic","message":"{\"speaker\":\"UnitChatRobot\",\"levelEvent\":{\"connected\":true}}"}"#;
+        assert!(is_telemetry(valid, "synthetic"));
+        assert!(!is_telemetry(valid, "other"));
+        assert!(!is_telemetry(
+            &valid.replace("UnitChatRobot", "other"),
+            "synthetic"
+        ));
+        assert!(!is_telemetry(
+            &valid.replace("levelEvent", "unrecognized"),
+            "synthetic"
+        ));
+        assert!(!is_telemetry("{", "synthetic"));
     }
 }

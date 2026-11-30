@@ -12,6 +12,7 @@ pub mod host_audio;
 pub mod http_fixture;
 pub mod journal;
 pub mod lease;
+pub mod peer_selftest;
 pub mod schedule;
 pub mod signal;
 pub mod supervisor;
@@ -368,14 +369,13 @@ impl Case {
         let mut blockers = Vec::new();
         for capability in &self.requires {
             let reason = match capability {
-                Capability::HttpResponseHoldV1 | Capability::TestDriverEventsV1 => continue,
+                Capability::HttpResponseHoldV1
+                | Capability::TestDriverEventsV1
+                | Capability::HttpJsonMatchingV1 => continue,
                 Capability::LocalActorsV1 => "local actor supervision is not implemented",
                 Capability::RtjamClientV1 => "real client execution is not implemented",
                 Capability::VirtualAudioV1 => "virtual audio fixtures are not implemented",
                 Capability::WebsocketPeerV1 => "WebSocket fixtures are not implemented",
-                Capability::HttpJsonMatchingV1 => {
-                    "structural HTTP JSON matching is not implemented"
-                }
             };
             blockers.push(reason);
         }
@@ -983,8 +983,6 @@ mod tests {
             assert!(blockers.contains(&"real client execution is not implemented"));
             assert!(blockers.contains(&"WebSocket fixtures are not implemented"));
             assert!(blockers.contains(&"virtual audio fixtures are not implemented"));
-            assert!(blockers.contains(&"structural HTTP JSON matching is not implemented"));
-            assert!(crate::http_fixture::HttpFixture::from_case(&case).is_err());
         }
     }
 

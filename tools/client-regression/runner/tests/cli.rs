@@ -96,6 +96,97 @@ fn fixture_self_test_runs_the_script_and_retains_evidence() {
 }
 
 #[test]
+fn peer_self_test_journals_all_peer_lifecycles_and_raw_evidence() {
+    let unique = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let directory =
+        std::env::temp_dir().join(format!("rtjam-cli-peers-{}-{unique}", std::process::id()));
+    let output = Command::new(env!("CARGO_BIN_EXE_rtjam-regression-runner"))
+        .arg("peer-self-test")
+        .arg(&directory)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["scope"], "synthetic_peer_self_test");
+    assert_eq!(result["result"]["outcome"]["code"], "passed");
+    assert_eq!(result["result"]["cleanup"]["status"], "verified");
+    let journal = fs::read_to_string(directory.join("journal.jsonl")).unwrap();
+    let records: Vec<serde_json::Value> = journal
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    for actor in ["http", "websocket", "udp"] {
+        assert!(records
+            .iter()
+            .any(|r| r["actor"] == actor && r["event_type"] == "ready"));
+        assert!(records
+            .iter()
+            .any(|r| r["actor"] == actor && r["event_type"] == "peer_stopped"));
+        assert!(records
+            .iter()
+            .any(|r| r["actor"] == actor
+                && r["details"]["raw"]["byte_count"].as_u64().unwrap_or(0) > 0));
+    }
+    assert_eq!(records.last().unwrap()["event_type"], "terminal_result");
+    for entry in fs::read_dir(&directory).unwrap() {
+        fs::remove_file(entry.unwrap().path()).unwrap();
+    }
+    fs::remove_dir(directory).unwrap();
+}
+
+#[test]
+fn fixture_self_test_accepts_structural_json_matching() {
+    let unique = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let directory =
+        std::env::temp_dir().join(format!("rtjam-cli-json-{}-{unique}", std::process::id()));
+    fs::create_dir(&directory).unwrap();
+    let mut case: serde_json::Value = serde_json::from_slice(
+        &fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/examples/duration-hold.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    case["requires"] = serde_json::json!(["http_response_hold_v1", "http_json_matching_v1"]);
+    case["fixtures"][0]["request"]["body_match"] = serde_json::json!("json");
+    case["schedule"]["release"]["milliseconds"] = 20.into();
+    case["schedule"]["release"]["tolerance_ms"] = 500.into();
+    let case_path = directory.join("case.json");
+    fs::write(&case_path, serde_json::to_vec(&case).unwrap()).unwrap();
+    let output_path = directory.join("output");
+    let output = Command::new(env!("CARGO_BIN_EXE_rtjam-regression-runner"))
+        .arg("fixture-self-test")
+        .arg(&case_path)
+        .arg(&output_path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for name in ["journal.jsonl", "request.bin", "response.bin"] {
+        fs::remove_file(output_path.join(name)).unwrap();
+    }
+    fs::remove_dir(output_path).unwrap();
+    fs::remove_file(case_path).unwrap();
+    fs::remove_dir(directory).unwrap();
+}
+
+#[test]
 fn fixture_self_test_reports_missing_expectation_and_still_cleans_up() {
     let unique = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)

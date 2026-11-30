@@ -1,11 +1,13 @@
 use rtjam_regression_runner::audio_probe::Phase;
-use rtjam_regression_runner::{fixture_selftest, supervisor, worker, Case, ResultCode};
+use rtjam_regression_runner::{
+    fixture_selftest, peer_selftest, supervisor, worker, Case, ResultCode,
+};
 use std::env;
 use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: rtjam-regression-runner validate <case.json> | fixture-self-test <case.json> <new-output-dir> | run|run-audio <case.json> <new-output-dir> <manifest.json> <artifact> | audio-probe <case.json> <new-output-dir> <manifest.json> <artifact> <phase> | audio-recover <new-output-dir> [--confirm-absent]";
+const USAGE: &str = "usage: rtjam-regression-runner validate <case.json> | fixture-self-test <case.json> <new-output-dir> | peer-self-test <new-output-dir> | run|run-audio <case.json> <new-output-dir> <manifest.json> <artifact> | audio-probe <case.json> <new-output-dir> <manifest.json> <artifact> <phase> | audio-recover <new-output-dir> [--confirm-absent]";
 
 fn main() -> ExitCode {
     match run() {
@@ -20,6 +22,23 @@ fn main() -> ExitCode {
 fn run() -> Result<ExitCode, String> {
     let mut args = env::args_os().skip(1);
     let command = args.next().ok_or("missing command")?;
+    if command == "peer-self-test" {
+        let output = args.next().ok_or("missing output directory")?;
+        if args.next().is_some() {
+            return Err("too many peer self-test arguments".into());
+        }
+        let result = peer_selftest::run(Path::new(&output))
+            .map_err(|error| format!("peer self-test failed: {error}"))?;
+        println!(
+            "{}",
+            serde_json::json!({"scope": "synthetic_peer_self_test", "result": result})
+        );
+        return Ok(if result.outcome.code == ResultCode::Passed {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        });
+    }
     if command == "internal-audio-probe" {
         let case = args.next().ok_or("missing internal case path")?;
         let output = args.next().ok_or("missing internal output path")?;

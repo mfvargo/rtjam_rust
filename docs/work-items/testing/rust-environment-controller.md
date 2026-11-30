@@ -219,7 +219,7 @@ not case-driven client audio fixtures: the probe does not run case schedules
 or the product, and `virtual_audio_v1` cases stay blocked until the workers
 are integrated with real actors.
 
-### 6. Supply the client-facing peer interfaces (E05, T04, T06)
+### 6. Supply the client-facing peer interfaces (E05, T04, T06) — synthetic interface proof
 
 - Extend the local scripted HTTP peer to handle the real client's registration
   and subsequent requests required by the chosen cases. Add the minimum
@@ -239,6 +239,20 @@ are integrated with real actors.
   the terminal result; T04 owns fixture protocol and independent literals.
   Define the control interface and self-test its framing, bounded waits,
   unexpected traffic and verified shutdown before using it as a case actor.
+
+**Result:** The independent peer library now provides ordered HTTP scripts
+(including structural JSON registration and subsequent requests), a
+single-connection WebSocket peer, and a loopback UDP peer with masked literal
+packet expectations. Focused peer tests cover holds, deadlines, malformed and
+unexpected traffic, raw wire observations and teardown. The runner's
+`peer-self-test` starts, observes and stops all three with synthetic traffic,
+one journal and hashed evidence; see the
+[current-state contract](../../architecture/client-regression-runner.md#synthetic-client-facing-peer-interfaces).
+This is not a real-client run or the full T04/T06 inventories. WebSocket and
+UDP are not yet case-driven, HTTP case declarations remain single-request,
+and the event example's separate client and peer connections need the later
+multi-connection extension before that example can execute. Keep those
+capabilities blocked until their actual runner integration exists.
 
 ### 7. Integrate and observe the unmodified client (E06)
 
@@ -286,6 +300,38 @@ are integrated with real actors.
 **Next task:** Task 6. E07 diagnostics, E08 longer continuity/soak and the
 remaining regression inventory follow the slice unless a prerequisite above
 specifically requires part of them.
+
+### Later: on-demand audio timing diagnostics
+
+**E07/E08 follow-up; not a prerequisite for the early client harness.**
+The two observed XRUNs may be transient host contention, but their causes
+are unverified. Preserve the failed and successful evidence; do not retry an
+XRUN within a case or infer stability from the passing attempts.
+
+Add opt-in timing instrumentation to the audio workers so a test can request
+enough evidence to investigate timing failures:
+
+- Record monotonic timestamps and outcomes around PCM waits, reads and writes,
+  including failures, plus endpoint identity, clock progress and relevant
+  PCM state/buffer observations where they can be obtained safely. Make
+  sampling limits and the timing/meaning of any deferred state snapshot
+  explicit; do not present a later observation as the exact failure state.
+- Keep collection disabled by default and bounded when enabled. The audio path
+  must not wait for a log consumer or perform synchronous file/network I/O.
+  Use preallocated, nonblocking per-worker storage or an equivalent bounded
+  mechanism; move formatting and persistence off the timing-sensitive path.
+  Count and report dropped events and any incomplete evidence.
+- Integrate diagnostic records with the existing supervisor journal and raw
+  evidence, preserving the original failure and cleanup outcome. Do not
+  instrument or modify the product executable as a substitute for observing
+  the unmodified client.
+- **Done when:** focused tests cover opt-in behavior, bounded overflow,
+  timestamped PCM errors and cleanup without blocking a worker on a full
+  trace buffer. On the approved host, compare instrumentation on and off over
+  repeated equivalent runs, reporting measured timing overhead, dropped
+  events, XRUNs and host conditions; retain every outcome. Use that evidence
+  to guide a separate XRUN investigation and E08 continuity work, not to
+  assert an unmeasured latency guarantee or invent an SLA.
 
 ### Later: T02/T04 support for Nation2 W03
 
@@ -634,7 +680,7 @@ This does not establish E02 isolation/recovery, ALSA parity or client behavior.
 | E04 — E01, E02, E03 | Port parameter, clock, feeder/recorder and verification behavior to Rust; keep the C spike temporarily for comparison. | Reconcile exact versus `_near` setters and blocking/mmap distinctions with the actual client binding. On the approved host, compare C and Rust requested/negotiated parameters, both cables, swapped markers and silence, clock health, raw captures and cleanup from two fresh containers. Verify distinct nonconstant channel sequences can expose swaps, gaps and duplicates; deliberately corrupted inputs fail. Preserve earlier failures and do not interpret a successful capture as a successful failed run. |
 | E05 — E01, E03; minimal T04 peer available | Integrate a local HTTP hold/release and a synthetic event-driven release through T04's peer contract. No production service or duplicate peer stack. | The fixture is armed before the request, proves the hold, releases after the declared duration or correlated event, and records actual ordering/timing. Cover missing events, timeout and teardown. No fixture-level pass is reported as client parity. |
 | E06 — E01–E05; T01 reference artifact and required T04/T06 fixtures available | Run a minimal unmodified-client slice driven by case descriptions, including one duration boundary and one bounded event-release scenario. | Record independent client/peer/audio observations and raw evidence; distinguish expected client timeout, mismatch, harness error, case timeout and cleanup failure. Repeat from equivalent clean environments and preserve differences. Reference and candidate never overlap on shared PCM/port resources. |
-| E07 — E02, E03, E04 | Add read-only `diagnose` reporting and explicitly opt-in active audio self-tests to the controller CLI. | Human and machine-readable reports identify actual capabilities, versions, device/clock state, PCM parameters, timing, errors and cleanup. Default inspection does not mutate host state; active tests require declared test-only resources and report their side effects. Trace limits and dropped events are visible. |
+| E07 — E02, E03, E04 | Add read-only `diagnose` reporting, explicitly opt-in active audio self-tests, and [on-demand audio timing diagnostics](#later-on-demand-audio-timing-diagnostics). | Human and machine-readable reports identify actual capabilities, versions, device/clock state, PCM parameters, timing, errors and cleanup. Default inspection does not mutate host state; active tests require declared test-only resources and report their side effects. Timing collection is opt-in and nonblocking on the audio path; trace limits, dropped events and measured overhead are visible. |
 | E08 — E02–E06 | Establish longer audio/clock continuity and suite integration; coordinate T10 soak and additional adapters separately. | Clock monitoring and teardown work beyond the spike's 20-second limit. A bounded sustained test reports timing/PCM failures without retries; the planned T10 soak is separately executed or explicitly blocked. Release-gate cases require at least five planned unchanged-reference self-replays and independently tested comparators before candidate comparison. |
 
 E02 may use one on-demand suite supervisor with the host privileges it needs;

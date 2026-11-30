@@ -1,5 +1,5 @@
 use crate::{Action, Case, Event, EventKind, Fixture, HttpBodyMatch};
-use rtjam_regression_peer::{HttpPeer, HttpScript, PeerEvent, PeerExit};
+use rtjam_regression_peer::{HttpPeer, HttpScript, HttpStep, PeerEvent, PeerExit};
 use std::io;
 use std::net::SocketAddr;
 use std::sync::mpsc::RecvTimeoutError;
@@ -47,29 +47,30 @@ impl HttpFixture {
         else {
             return Err(io::Error::other("hold actor is not an HTTP fixture"));
         };
-        if request.body_match == HttpBodyMatch::Json {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "structural HTTP JSON matching is not implemented",
-            ));
-        }
         let deadline = case
             .deadlines_ms
             .startup
             .checked_add(case.deadlines_ms.scenario)
             .and_then(|total| total.checked_add(case.deadlines_ms.observation))
             .ok_or_else(|| io::Error::other("fixture deadline overflow"))?;
-        let peer = HttpPeer::start(
+        let peer = HttpPeer::start_script(
             *port,
-            HttpScript {
-                request_id: request_id.clone(),
-                method: request.method.clone(),
-                path: request.path.clone(),
-                body: request.body.as_bytes().to_vec(),
-                response_status: response.status,
-                response_body: response.body.as_bytes().to_vec(),
-                deadline: Duration::from_millis(deadline),
-            },
+            vec![HttpStep {
+                request: HttpScript {
+                    request_id: request_id.clone(),
+                    method: request.method.clone(),
+                    path: request.path.clone(),
+                    body: request.body.as_bytes().to_vec(),
+                    response_status: response.status,
+                    response_body: response.body.as_bytes().to_vec(),
+                    deadline: Duration::from_millis(deadline),
+                },
+                body_match: match request.body_match {
+                    HttpBodyMatch::Exact => rtjam_regression_peer::HttpBodyMatch::Exact,
+                    HttpBodyMatch::Json => rtjam_regression_peer::HttpBodyMatch::Json,
+                },
+                hold: true,
+            }],
         )?;
         Ok(Self {
             peer,
@@ -85,7 +86,7 @@ impl HttpFixture {
     pub fn recv_timeout(&self, timeout: Duration) -> Result<FixtureEvent, RecvTimeoutError> {
         let observation = match self.peer.recv_timeout(timeout)? {
             PeerEvent::Ready { at, .. } => self.event(EventKind::HttpReady, None, at, None),
-            PeerEvent::RequestReceived { raw, at } => self.event(
+            PeerEvent::RequestReceived { raw, at, .. } => self.event(
                 EventKind::HttpRequestReceived,
                 Some(self.request_id.clone()),
                 at,

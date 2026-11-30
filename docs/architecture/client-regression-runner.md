@@ -2,9 +2,9 @@
 
 The standalone [runner package](../../tools/client-regression/runner) validates
 a narrow version 1 JSON case descriptor and provides test-only scheduler,
-journal, lease, audio and HTTP fixture primitives. It is separate from the
+journal, lease, audio and local peer primitives. It is separate from the
 product Cargo package and does not depend on product code. The runner CLI
-supports descriptor validation, a fixture self-test, fixture-only Docker
+supports descriptor validation, fixture and peer self-tests, fixture-only Docker
 `run` and single-case host-audio `run-audio` paths, a synthetic audio probe,
 and audio recovery:
 
@@ -15,6 +15,9 @@ cargo run --manifest-path tools/client-regression/runner/Cargo.toml -- \
   validate tools/client-regression/runner/examples/client-event-hold.json
 cargo run --manifest-path tools/client-regression/runner/Cargo.toml -- \
   fixture-self-test tools/client-regression/runner/examples/duration-hold.json /tmp/rtjam-fixture-output
+cargo run --manifest-path tools/client-regression/runner/Cargo.toml -- \
+  peer-self-test /tmp/rtjam-peer-output
+cargo test --manifest-path tools/client-regression/peers/rtjam_peer/Cargo.toml
 cargo test --manifest-path tools/client-regression/runner/Cargo.toml
 ```
 
@@ -35,7 +38,9 @@ the actual artifact/image contents, establish isolation, run a case, or
 establish parity. Validation does not create containers, spawn the client, touch
 ALSA, start network peers, or mutate host state. The fixture self-test starts a
 local HTTP peer and synthetic client only; run it inside an appropriately
-isolated container when isolation is required. If a valid case declares
+isolated container when isolation is required. `peer-self-test` likewise uses
+synthetic traffic and IPv4 loopback on the machine where it runs, without
+Docker, ALSA, an artifact, or a case descriptor. If a valid case declares
 unimplemented requirements, both execution paths report `blocked`, exit 2, and
 do not create their output directory or start fixtures. The separate parameter
 probe described below can open virtual PCM devices. Cargo itself may build and
@@ -147,6 +152,46 @@ The test driver emits its synthetic continue event after the hold by default;
 set its optional `emit_continue` to `false` to exercise a missing-event
 deadline.
 
+### Synthetic client-facing peer interfaces
+
+The independent [peer package](../../tools/client-regression/peers/rtjam_peer)
+provides:
+
+- Ordered HTTP request/response steps with per-step deadlines, exact or
+  structural JSON body matching, optional hold/release, request IDs, and raw
+  requests and responses. A literal registration response can supply the
+  token used by a following scripted ping. Rules are installed before binding;
+  unmatched requests fail instead of receiving a generic success.
+- A [WebSocket peer](../../tools/client-regression/peers/rtjam_peer/src/websocket.rs)
+  with one connection, path-checked upgrade, ordered exact-text or structural
+  JSON expectations and named literal outgoing text. Events include message
+  IDs and ordered raw TCP read/write chunks, including the upgrade; chunks do
+  not necessarily correspond to individual frames. The caller must drain the
+  bounded event queue. Queue overflow is an error, not dropped evidence.
+- A [UDP peer](../../tools/client-regression/peers/rtjam_peer/src/udp.rs)
+  with ordered length-checked datagram expectations, explicit per-bit masks
+  for dynamic fields, named literal outbound packets and raw observations.
+  Its independently parsed 28-byte header uses big-endian integers. The
+  540-byte stereo golden test checks header offsets, planar samples and
+  corruption without importing the product codec.
+
+The peers bind IPv4 loopback only. WebSocket and UDP use a single overall
+deadline; HTTP uses a deadline for each step. Controls and event queues are
+bounded and shutdown stops and joins each peer within a caller-supplied
+deadline. Peers report observations and failures, not case outcomes.
+[peer_selftest.rs](../../tools/client-regression/runner/src/peer_selftest.rs)
+starts all three, exercises them with synthetic local clients, records a single
+runner journal and hashed raw evidence, and verifies peer shutdown. Its
+terminal result is scoped to the synthetic check, not client parity.
+
+These are library interfaces, not case-driven WebSocket or UDP execution.
+HTTP case fixtures still describe only one held request, although the peer
+library can script multiple requests. The current WebSocket peer does not
+implement multiple simultaneous clients, reconnect, or the planned correlated
+multi-actor event example. The example's separate peer and client connections
+therefore require additional integration. UDP cases and client port `9991`
+isolation remain future work.
+
 The Docker `run` path supports that same fixture-only vocabulary. It verifies
 the manifest digest and role, the selected artifact digest, and the local
 Docker image ID, then copies and rechecks the case, manifest, artifact and
@@ -249,14 +294,13 @@ event oracles are `event-occurs-v1` and `response-release-v1`; the latter
 requires an HTTP response-release event. Unknown oracles are rejected. The
 fixture self-test implements event occurrence checks; it does not implement a
 client/audio behavior oracle. HTTP request `body_match: "json"` describes
-structural JSON equality, necessary because object key order is not reliable;
-that matcher is not implemented and is blocked. Exact matching remains the
-default for existing fixture self-tests.
+structural JSON equality, necessary because object key order is not reliable.
+It is implemented for HTTP fixtures; exact matching remains the default.
 
 The descriptor vocabulary is intentionally limited: no UDP script, full
 configuration matrix, arbitrary actor executable, or broader suite cases are
-implemented. Actor supervision, actual WebSocket observations and virtual audio
-remain blocked regardless of syntactic validation.
+implemented. Actor supervision, case-driven WebSocket observations and virtual
+audio remain blocked regardless of syntactic validation.
 
 ### Synthetic audio probe
 

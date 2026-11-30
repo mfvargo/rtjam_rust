@@ -8,7 +8,7 @@ use crate::{ArtifactRole, Case, ResultCode};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Read};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -98,10 +98,14 @@ struct Docker<'a> {
     cleaning_up: bool,
     context: Option<String>,
     local_host: bool,
+    reporting_errors: Vec<String>,
 }
 
 impl Docker<'_> {
     fn command(&mut self, args: &[&str], deadline: Instant) -> Result<String, Failure> {
+        if self.cleaning_up {
+            return self.cleanup_command(args, deadline);
+        }
         if Instant::now() >= deadline {
             return Err(Failure {
                 code: ResultCode::CaseTimeout,
@@ -187,6 +191,147 @@ impl Docker<'_> {
         }
         Ok(out)
     }
+
+    fn record_cleanup(&mut self, event: &str, details: &Value) {
+        if let Err(error) = self.journal.record("runner", event, details) {
+            self.reporting_errors.push(format!("{event}: {error}"));
+        }
+    }
+
+    fn cleanup_command(&mut self, args: &[&str], deadline: Instant) -> Result<String, Failure> {
+        if Instant::now() >= deadline {
+            return Err(Failure::harness(
+                "cleanup command deadline expired before launch",
+            ));
+        }
+        self.sequence += 1;
+        let label = format!("docker-{:02}", self.sequence);
+        let mut command = Command::new("docker");
+        if self.local_host {
+            command.args(["--host", "unix:///var/run/docker.sock"]);
+            command
+                .env_remove("DOCKER_CONTEXT")
+                .env_remove("DOCKER_HOST");
+        } else if let Some(context) = &self.context {
+            command.env("DOCKER_CONTEXT", context);
+        }
+        let mut child = command
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| Failure::harness(format!("start cleanup Docker command: {e}")))?;
+        let stdout = child.stdout.take().expect("piped stdout");
+        let stderr = child.stderr.take().expect("piped stderr");
+        let out_reader = thread::spawn(move || read_cleanup_output(stdout));
+        let err_reader = thread::spawn(move || read_cleanup_output(stderr));
+        let status = loop {
+            if let Some(status) = child
+                .try_wait()
+                .map_err(|e| Failure::harness(e.to_string()))?
+            {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                child
+                    .kill()
+                    .map_err(|e| Failure::harness(format!("kill cleanup command: {e}")))?;
+                child
+                    .wait()
+                    .map_err(|e| Failure::harness(format!("reap cleanup command: {e}")))?;
+                return Err(Failure::harness(format!(
+                    "Docker {label} cleanup deadline expired"
+                )));
+            }
+            thread::sleep(
+                Duration::from_millis(10).min(deadline.saturating_duration_since(Instant::now())),
+            );
+        };
+        let out = finish_cleanup_output(out_reader, deadline, "stdout")?;
+        let err = finish_cleanup_output(err_reader, deadline, "stderr")?;
+        for (suffix, bytes) in [("stdout", &out), ("stderr", &err)] {
+            let path = self.output.join(format!("{label}-{suffix}"));
+            if let Err(error) = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .and_then(|mut file| std::io::Write::write_all(&mut file, bytes))
+            {
+                self.reporting_errors
+                    .push(format!("{label} {suffix}: {error}"));
+            }
+        }
+        self.record_cleanup(
+            "docker_command",
+            &json!({
+                "args": args, "status": status.code(),
+                "stdout": format!("{label}-stdout"), "stderr": format!("{label}-stderr")
+            }),
+        );
+        let out = String::from_utf8(out).map_err(|e| Failure::harness(e.to_string()))?;
+        let err = String::from_utf8(err).map_err(|e| Failure::harness(e.to_string()))?;
+        if !status.success() {
+            return Err(Failure::harness(format!(
+                "Docker command failed ({status}): {}",
+                err.trim()
+            )));
+        }
+        Ok(out)
+    }
+}
+
+fn read_cleanup_output(mut reader: impl Read) -> io::Result<Vec<u8>> {
+    const LIMIT: usize = 1024 * 1024;
+    let mut output = Vec::new();
+    let mut buffer = [0; 8192];
+    let mut overflow = false;
+    loop {
+        let n = reader.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        let keep = n.min(LIMIT.saturating_sub(output.len()));
+        output.extend_from_slice(&buffer[..keep]);
+        overflow |= keep != n;
+    }
+    if overflow {
+        return Err(io::Error::other("cleanup command output exceeds limit"));
+    }
+    Ok(output)
+}
+
+fn finish_cleanup_output(
+    reader: thread::JoinHandle<io::Result<Vec<u8>>>,
+    deadline: Instant,
+    stream: &str,
+) -> Result<Vec<u8>, Failure> {
+    while !reader.is_finished() {
+        if Instant::now() >= deadline {
+            return Err(Failure::harness(format!(
+                "cleanup {stream} reader deadline expired"
+            )));
+        }
+        thread::sleep(
+            Duration::from_millis(10).min(deadline.saturating_duration_since(Instant::now())),
+        );
+    }
+    reader
+        .join()
+        .map_err(|_| Failure::harness(format!("cleanup {stream} reader panicked")))?
+        .map_err(|e| Failure::harness(format!("read cleanup {stream}: {e}")))
+}
+
+fn restore_audio_if_safe(
+    container_clear: bool,
+    restore: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    if !container_clear {
+        return Err(io::Error::other(
+            "suite container absence was not established; host audio recovery intent retained",
+        ));
+    }
+    restore()
 }
 
 fn deadline(duration_ms: u64) -> Result<Instant, Failure> {
@@ -628,6 +773,7 @@ pub fn recover_audio(output: &Path, confirm_absent: bool) -> io::Result<Terminal
         cleaning_up: true,
         context: None,
         local_host: true,
+        reporting_errors: Vec::new(),
     };
     let (lease, intent) = match host_audio::acquire_recovery() {
         Ok(value) => value,
@@ -638,11 +784,10 @@ pub fn recover_audio(output: &Path, confirm_absent: bool) -> io::Result<Terminal
             )
         }
     };
-    docker.journal.record(
-        "runner",
+    docker.record_cleanup(
         "recovery_intent",
         &json!({"intent": intent, "confirm_absent": confirm_absent}),
-    )?;
+    );
     let recovery = (|| -> Result<(), Failure> {
         let end = deadline(30_000)?;
         let filter = format!("name=^/{}$", intent.container_name);
@@ -688,14 +833,7 @@ pub fn recover_audio(output: &Path, confirm_absent: bool) -> io::Result<Terminal
             if !remaining.trim().is_empty() {
                 return Err(Failure::harness("recovery container remains after removal"));
             }
-            docker
-                .journal
-                .record(
-                    "runner",
-                    "recovery_container_removed",
-                    &json!({"container_id": id}),
-                )
-                .map_err(|e| Failure::harness(e.to_string()))?;
+            docker.record_cleanup("recovery_container_removed", &json!({"container_id": id}));
         } else if host_audio::current_timer().map_err(|e| Failure::harness(e.to_string()))?
             == intent.target_timer
             && !confirm_absent
@@ -704,16 +842,22 @@ pub fn recover_audio(output: &Path, confirm_absent: bool) -> io::Result<Terminal
         }
         host_audio::complete_recovery(lease, &intent)
             .map_err(|e| Failure::harness(format!("restore audio state: {e}")))?;
-        docker
-            .journal
-            .record(
-                "runner",
-                "host_audio_restored",
-                &json!({"timer_source": intent.previous_timer}),
-            )
-            .map_err(|e| Failure::harness(e.to_string()))?;
+        docker.record_cleanup(
+            "host_audio_restored",
+            &json!({"timer_source": intent.previous_timer}),
+        );
         Ok(())
     })();
+    if !docker.reporting_errors.is_empty() {
+        return Err(io::Error::other(format!(
+            "recovery reporting failed: {}; recovery outcome: {}",
+            docker.reporting_errors.join("; "),
+            recovery
+                .as_ref()
+                .map(|_| "completed".to_owned())
+                .unwrap_or_else(|e| e.reason.clone())
+        )));
+    }
     match recovery {
         Ok(()) => docker.journal.finish(
             Outcome {
@@ -790,6 +934,7 @@ fn run_mode(
         cleaning_up: false,
         context: None,
         local_host: audio_enabled,
+        reporting_errors: Vec::new(),
     };
     let mut container: Option<String> = None;
     let mut worker_started = false;
@@ -1127,8 +1272,15 @@ fn run_mode(
                     }
                 }
             }
-            let collected =
-                collect_worker(&mut docker, &id, deadline(case.deadlines_ms.observation));
+            let collected = collect_worker(
+                &mut docker,
+                &id,
+                deadline(case.deadlines_ms.observation),
+                &case,
+                &digest(input),
+                client_probe,
+                audio_phase,
+            );
             match collected {
                 Ok(result) => {
                     if primary.code == ResultCode::Passed {
@@ -1139,11 +1291,10 @@ fn run_mode(
                     }
                 }
                 Err(e) => {
-                    docker.journal.record(
-                        "runner",
+                    docker.record_cleanup(
                         "evidence_collection_failed",
                         &json!({"reason": e.reason, "prior_outcome": primary}),
-                    )?;
+                    );
                     if primary.code == ResultCode::Passed {
                         primary = e.outcome();
                     }
@@ -1175,11 +1326,7 @@ fn run_mode(
                 ) {
                     Ok(list) if list.trim().is_empty() => {
                         container_clear = !uncertain_create;
-                        docker.journal.record(
-                            "runner",
-                            "container_removed",
-                            &json!({"container_id": id}),
-                        )?
+                        docker.record_cleanup("container_removed", &json!({"container_id": id}));
                     }
                     Ok(_) => cleanup_errors.push(format!("container {id} remains after removal")),
                     Err(e) => {
@@ -1203,12 +1350,10 @@ fn run_mode(
                     }
                 },
             };
-            match session.restore() {
-                Ok(()) => docker.journal.record(
-                    "runner",
-                    "host_audio_restored",
-                    &json!({"timer_source": ""}),
-                )?,
+            match restore_audio_if_safe(container_clear, || session.restore()) {
+                Ok(()) => {
+                    docker.record_cleanup("host_audio_restored", &json!({"timer_source": ""}))
+                }
                 Err(error) => cleanup_errors.push(format!(
                     "host audio restoration: {error}; inspect recovery state"
                 )),
@@ -1217,10 +1362,9 @@ fn run_mode(
                 cleanup_errors.push("host audio teardown exceeded its deadline".into());
             }
         } else {
-            cleanup_errors.push(
-                "suite container absence was not established; host audio recovery intent retained"
-                    .into(),
-            );
+            let error = restore_audio_if_safe(container_clear, || session.restore())
+                .expect_err("container absence was not established");
+            cleanup_errors.push(error.to_string());
         }
     }
     let cleanup = if !cleanup_errors.is_empty() {
@@ -1232,12 +1376,261 @@ fn run_mode(
     } else {
         Cleanup::NotAllocated
     };
-    docker.journal.finish(primary, cleanup)
+    if !docker.reporting_errors.is_empty() {
+        return Err(io::Error::other(format!(
+            "cleanup reporting failed: {}; primary outcome: {}; cleanup: {}",
+            docker.reporting_errors.join("; "),
+            serde_json::to_string(&primary)?,
+            serde_json::to_string(&cleanup)?
+        )));
+    }
+    let summary = format!(
+        "primary outcome: {}; cleanup: {}",
+        serde_json::to_string(&primary)?,
+        serde_json::to_string(&cleanup)?
+    );
+    docker.journal.finish(primary, cleanup).map_err(|error| {
+        io::Error::other(format!("terminal journal write failed: {error}; {summary}"))
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_restoration_requires_confirmed_container_absence() {
+        let mut restored = false;
+        let error = restore_audio_if_safe(false, || {
+            restored = true;
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("recovery intent retained"));
+        assert!(!restored);
+        restore_audio_if_safe(true, || {
+            restored = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(restored);
+    }
+
+    #[test]
+    fn poisoned_journal_does_not_prevent_cleanup_command() {
+        const CHILD: &str = "RTJAM_CLEANUP_JOURNAL_TEST";
+        if let Some(root) = std::env::var_os(CHILD) {
+            let root = Path::new(&root);
+            let mut journal =
+                Journal::create(&root.join("journal.jsonl"), "test", "test", "test").unwrap();
+            journal.poison_for_test();
+            let mut docker = Docker {
+                output: root,
+                journal: &mut journal,
+                sequence: 0,
+                cleaning_up: true,
+                context: None,
+                local_host: false,
+                reporting_errors: Vec::new(),
+            };
+            docker.record_cleanup("cleanup_started", &json!({}));
+            assert!(docker
+                .command(
+                    &["rm", "--force", "owned-id"],
+                    Instant::now() + Duration::from_secs(2)
+                )
+                .is_ok());
+            assert!(!docker.reporting_errors.is_empty());
+            assert!(root.join("removed").exists());
+            return;
+        }
+        let root = std::env::temp_dir().join(format!(
+            "rtjam-journal-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let docker = root.join("docker");
+        fs::write(
+            &docker,
+            format!(
+                "#!/bin/sh\nprintf removed > '{}'\n",
+                root.join("removed").display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&docker, fs::Permissions::from_mode(0o700)).unwrap();
+        let result = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "supervisor::tests::poisoned_journal_does_not_prevent_cleanup_command",
+            ])
+            .env(CHILD, &root)
+            .env("PATH", &root)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn imported_pass_requires_bound_transcript_and_case_evidence() {
+        let root = std::env::temp_dir().join(format!(
+            "rtjam-import-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let mut descriptor: Value =
+            serde_json::from_slice(include_bytes!("../examples/duration-hold.json")).unwrap();
+        descriptor["schedule"]["release"]["milliseconds"] = json!(30);
+        descriptor["schedule"]["release"]["tolerance_ms"] = json!(1000);
+        let bytes = serde_json::to_vec(&descriptor).unwrap();
+        let case = Case::from_json(&bytes).unwrap();
+        let worker_dir = root.join("worker");
+        fs::create_dir(&worker_dir).unwrap();
+        struct TestTranscript(Vec<WorkerEvent>);
+        impl crate::fixture_selftest::Recorder for TestTranscript {
+            fn record(&mut self, actor: &str, event_type: &str, details: &Value) -> io::Result<()> {
+                self.0.push(WorkerEvent {
+                    actor: actor.into(),
+                    event_type: event_type.into(),
+                    details: details.clone(),
+                    worker_monotonic_ns: 0,
+                });
+                Ok(())
+            }
+        }
+        let mut recorder = TestTranscript(Vec::new());
+        let (outcome, cleanup) = crate::fixture_selftest::execute(
+            &case,
+            &worker_dir,
+            &mut recorder,
+            Instant::now(),
+            false,
+        )
+        .unwrap();
+        let original: Vec<u8> = recorder
+            .0
+            .iter()
+            .flat_map(|event| {
+                let mut line = serde_json::to_vec(event).unwrap();
+                line.push(b'\n');
+                line
+            })
+            .collect();
+        fs::write(worker_dir.join("worker-events.jsonl"), &original).unwrap();
+        let mut result = WorkerResult {
+            outcome,
+            cleanup,
+            case_id: case.case_id.clone(),
+            attempt_id: case.attempt_id.clone(),
+            case_sha256: digest(&bytes),
+            audio_phase: None,
+            transcript: RawEvidence {
+                id: "worker-events.jsonl".into(),
+                sha256: digest(&original),
+                byte_count: original.len() as u64,
+            },
+        };
+        assert_eq!(result.outcome.code, ResultCode::Passed);
+        assert!(validate_worker_evidence(
+            &worker_dir,
+            &result,
+            &case,
+            &digest(&bytes),
+            false,
+            None
+        )
+        .is_ok());
+        result.audio_phase = Some(Phase::Sequence.name());
+        assert!(validate_worker_evidence(
+            &worker_dir,
+            &result,
+            &case,
+            &digest(&bytes),
+            false,
+            Some(Phase::Sequence)
+        )
+        .is_err());
+        result.audio_phase = None;
+
+        let transcript_path = worker_dir.join("worker-events.jsonl");
+        fs::write(&transcript_path, b"").unwrap();
+        assert!(validate_worker_evidence(
+            &worker_dir,
+            &result,
+            &case,
+            &digest(&bytes),
+            false,
+            None
+        )
+        .is_err());
+        fs::write(&transcript_path, &original).unwrap();
+        result.attempt_id = "wrong-attempt".into();
+        assert!(validate_worker_evidence(
+            &worker_dir,
+            &result,
+            &case,
+            &digest(&bytes),
+            false,
+            None
+        )
+        .is_err());
+        result.attempt_id = case.attempt_id.clone();
+        assert!(validate_worker_evidence(
+            &worker_dir,
+            &result,
+            &case,
+            &digest(b"different case"),
+            false,
+            None
+        )
+        .is_err());
+        let raw_path = worker_dir.join("response.bin");
+        let raw = fs::read(&raw_path).unwrap();
+        fs::remove_file(&raw_path).unwrap();
+        assert!(validate_worker_evidence(
+            &worker_dir,
+            &result,
+            &case,
+            &digest(&bytes),
+            false,
+            None
+        )
+        .is_err());
+        fs::write(&raw_path, raw).unwrap();
+        let filtered: Vec<_> = String::from_utf8(original)
+            .unwrap()
+            .lines()
+            .filter(|line| !line.contains("\"http_response_released\""))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        let altered = filtered.concat().into_bytes();
+        fs::write(&transcript_path, &altered).unwrap();
+        result.transcript.sha256 = digest(&altered);
+        result.transcript.byte_count = altered.len() as u64;
+        assert!(validate_worker_evidence(
+            &worker_dir,
+            &result,
+            &case,
+            &digest(&bytes),
+            false,
+            None
+        )
+        .is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn identity_stages_verified_artifact_as_executable() {
@@ -1442,6 +1835,10 @@ fn collect_worker(
     docker: &mut Docker<'_>,
     id: &str,
     end: Result<Instant, Failure>,
+    case: &Case,
+    case_sha256: &str,
+    client_probe: bool,
+    audio_phase: Option<Phase>,
 ) -> Result<WorkerResult, Failure> {
     let worker_dir = docker.output.join("worker");
     fs::create_dir(&worker_dir).map_err(|e| Failure::harness(e.to_string()))?;
@@ -1455,18 +1852,20 @@ fn collect_worker(
         ],
         end?,
     )?;
-    let transcript = File::open(worker_dir.join("worker-events.jsonl"))
-        .map_err(|e| Failure::harness(format!("read worker events: {e}")))?;
-    for line in BufReader::new(transcript).lines() {
-        let event: WorkerEvent =
-            serde_json::from_str(&line.map_err(|e| Failure::harness(e.to_string()))?)
-                .map_err(|e| Failure::harness(format!("invalid worker event: {e}")))?;
-        if let Some(raw) = event.details.get("raw").filter(|v| !v.is_null()) {
-            let blob: RawEvidence =
-                serde_json::from_value(raw.clone()).map_err(|e| Failure::harness(e.to_string()))?;
-            verify_blob(&worker_dir, &blob)
-                .map_err(|e| Failure::harness(format!("verify worker evidence: {e}")))?;
-        }
+    let result: WorkerResult = serde_json::from_slice(
+        &fs::read(worker_dir.join("worker-result.json"))
+            .map_err(|e| Failure::harness(format!("read worker result: {e}")))?,
+    )
+    .map_err(|e| Failure::harness(format!("invalid worker result: {e}")))?;
+    let events = validate_worker_evidence(
+        &worker_dir,
+        &result,
+        case,
+        case_sha256,
+        client_probe,
+        audio_phase,
+    )?;
+    for event in events {
         docker
             .journal
             .record(
@@ -1480,9 +1879,185 @@ fn collect_worker(
             )
             .map_err(|e| Failure::harness(e.to_string()))?;
     }
-    serde_json::from_slice(
-        &fs::read(worker_dir.join("worker-result.json"))
-            .map_err(|e| Failure::harness(format!("read worker result: {e}")))?,
-    )
-    .map_err(|e| Failure::harness(format!("invalid worker result: {e}")))
+    Ok(result)
+}
+
+fn validate_worker_evidence(
+    worker_dir: &Path,
+    result: &WorkerResult,
+    case: &Case,
+    case_sha256: &str,
+    client_probe: bool,
+    audio_phase: Option<Phase>,
+) -> Result<Vec<WorkerEvent>, Failure> {
+    if result.case_id != case.case_id
+        || result.attempt_id != case.attempt_id
+        || result.case_sha256 != case_sha256
+        || result.audio_phase != audio_phase.map(Phase::name)
+        || result.transcript.id != "worker-events.jsonl"
+    {
+        return Err(Failure::harness("worker result identity mismatch"));
+    }
+    verify_blob(worker_dir, &result.transcript)
+        .map_err(|e| Failure::harness(format!("verify worker transcript: {e}")))?;
+    let transcript = File::open(worker_dir.join("worker-events.jsonl"))
+        .map_err(|e| Failure::harness(format!("read worker events: {e}")))?;
+    let mut events = Vec::new();
+    for line in BufReader::new(transcript).lines() {
+        let event: WorkerEvent =
+            serde_json::from_str(&line.map_err(|e| Failure::harness(e.to_string()))?)
+                .map_err(|e| Failure::harness(format!("invalid worker event: {e}")))?;
+        if let Some(raw) = event.details.get("raw").filter(|v| !v.is_null()) {
+            let blob: RawEvidence =
+                serde_json::from_value(raw.clone()).map_err(|e| Failure::harness(e.to_string()))?;
+            verify_blob(&worker_dir, &blob)
+                .map_err(|e| Failure::harness(format!("verify worker evidence: {e}")))?;
+        }
+        events.push(event);
+    }
+    if result.outcome.code == ResultCode::Passed {
+        if !matches!(result.cleanup, Cleanup::Verified) || events.is_empty() {
+            return Err(Failure::harness(
+                "passed worker lacks verified cleanup or transcript",
+            ));
+        }
+        if let Some(phase) = audio_phase {
+            let has_event = |kind: &str| events.iter().any(|entry| entry.event_type == kind);
+            let has_raw = |kind: &str| {
+                events.iter().any(|entry| {
+                    entry.event_type == kind
+                        && entry.details.get("raw").is_some_and(|raw| !raw.is_null())
+                })
+            };
+            let complete = match phase {
+                Phase::ParametersExact => {
+                    events
+                        .iter()
+                        .filter(|entry| entry.event_type == "pcm_parameters")
+                        .count()
+                        >= 4
+                }
+                Phase::CaseFixture
+                | Phase::CaseFixturePrefill
+                | Phase::CaseFixtureDelay
+                | Phase::CaseFixturePrefillDelay
+                | Phase::CaseFixtureSetupDelay
+                | Phase::CaseFixtureSeparateClock
+                | Phase::CaseFixtureSeparateClockDelay
+                | Phase::CaseFixtureOpenObservation
+                | Phase::CaseStudy { .. } => {
+                    has_event("case_fixture_probe")
+                        && has_raw("fixture_capture")
+                        && has_raw("peer_capture")
+                }
+                _ => {
+                    has_event("clock_health")
+                        && ["client_capture", "recorder"].iter().all(|actor| {
+                            events.iter().any(|entry| {
+                                entry.event_type == "audio_worker"
+                                    && entry.actor == *actor
+                                    && entry.details.get("raw").is_some_and(|raw| !raw.is_null())
+                            })
+                        })
+                }
+            };
+            if !complete {
+                return Err(Failure::harness(
+                    "passed audio probe lacks required phase evidence",
+                ));
+            }
+        } else {
+            for expectation in &case.expectations {
+                let crate::Expectation::EventOccurs { event, .. } = expectation;
+                let matched = events.iter().any(|entry| {
+                    entry
+                        .details
+                        .get("event")
+                        .and_then(|v| serde_json::from_value::<crate::Event>(v.clone()).ok())
+                        .as_ref()
+                        == Some(event)
+                });
+                if !matched {
+                    return Err(Failure::harness(
+                        "passed worker lacks a declared expectation",
+                    ));
+                }
+            }
+            for fixture in &case.fixtures {
+                if let crate::Fixture::Http {
+                    id,
+                    request_id,
+                    subsequent,
+                    ..
+                } = fixture
+                {
+                    let crate::Action::HoldHttpResponse {
+                        request_id: held_id,
+                        ..
+                    } = &case.schedule.arm;
+                    for request in std::iter::once(request_id.as_deref().unwrap_or(held_id))
+                        .chain(subsequent.iter().map(|step| step.request_id.as_str()))
+                    {
+                        for kind in [
+                            crate::EventKind::HttpRequestReceived,
+                            crate::EventKind::HttpResponseReleased,
+                        ] {
+                            let present = events.iter().any(|entry| {
+                                entry.event_type == "fixture_event"
+                                    && entry.details.get("raw").is_some_and(|raw| !raw.is_null())
+                                    && entry
+                                        .details
+                                        .get("event")
+                                        .and_then(|v| {
+                                            serde_json::from_value::<crate::Event>(v.clone()).ok()
+                                        })
+                                        .is_some_and(|event| {
+                                            event.actor == *id
+                                                && event.kind == kind
+                                                && event.correlation_id.as_deref() == Some(request)
+                                        })
+                            });
+                            if !present {
+                                return Err(Failure::harness(format!(
+                                    "passed worker lacks HTTP {kind:?} evidence for {request}"
+                                )));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if client_probe {
+            let has_event = |kind: &str| events.iter().any(|e| e.event_type == kind);
+            let has_blob = |name: &str| events.iter().any(|e| e.details["raw"]["id"] == name);
+            let wire = |incoming| {
+                events.iter().any(|e| {
+                    e.event_type == "websocket_wire"
+                        && e.details["incoming"] == incoming
+                        && e.details.get("raw").is_some_and(|v| !v.is_null())
+                })
+            };
+            if !wire(true)
+                || !wire(false)
+                || !has_blob("audio-capture.pcm")
+                || !has_blob("client-stdout.bin")
+                || !has_blob("client-stderr.bin")
+                || !has_event("process_stopped")
+            {
+                return Err(Failure::harness(
+                    "passed client worker lacks required evidence",
+                ));
+            }
+            if case.stream_probe.is_some()
+                && (!has_blob("udp-datagrams.bin")
+                    || !has_blob("udp-index.json")
+                    || !has_event("stream_verified"))
+            {
+                return Err(Failure::harness(
+                    "passed stream worker lacks required UDP evidence",
+                ));
+            }
+        }
+    }
+    Ok(events)
 }

@@ -1,7 +1,7 @@
 use crate::audio_fixture::{ProbeOptions, TRACE_FILE};
 use crate::audio_fixture_probe;
 use crate::audio_probe::{self, Phase};
-use crate::evidence::write_blob;
+use crate::evidence::{write_blob, RawEvidence};
 use crate::fixture_selftest::{self, Recorder};
 use crate::journal::{Cleanup, Outcome};
 use crate::{Case, ResultCode};
@@ -19,6 +19,11 @@ use std::time::{Duration, Instant};
 pub struct WorkerResult {
     pub outcome: Outcome,
     pub cleanup: Cleanup,
+    pub case_id: String,
+    pub attempt_id: String,
+    pub case_sha256: String,
+    pub audio_phase: Option<String>,
+    pub transcript: RawEvidence,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -48,9 +53,46 @@ impl Recorder for Transcript {
     }
 }
 
+fn write_result(
+    case: &Case,
+    output: &Path,
+    case_sha256: &str,
+    audio_phase: Option<Phase>,
+    outcome: Outcome,
+    cleanup: Cleanup,
+) -> io::Result<()> {
+    let transcript = fs::read(output.join("worker-events.jsonl"))?;
+    let mut result = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(output.join("worker-result.json"))?;
+    serde_json::to_writer(
+        &mut result,
+        &WorkerResult {
+            outcome,
+            cleanup,
+            case_id: case.case_id.clone(),
+            attempt_id: case.attempt_id.clone(),
+            case_sha256: case_sha256.into(),
+            audio_phase: audio_phase.map(Phase::name),
+            transcript: RawEvidence {
+                id: "worker-events.jsonl".into(),
+                sha256: format!("{:x}", Sha256::digest(&transcript)),
+                byte_count: transcript.len() as u64,
+            },
+        },
+    )
+    .map_err(io::Error::other)?;
+    result.write_all(b"\n")?;
+    result.sync_all()
+}
+
 /// Internal worker: its transcript is imported into the supervisor's journal.
 pub fn execute(case_path: &Path, output: &Path) -> io::Result<()> {
-    let case = Case::from_json(&fs::read(case_path)?).map_err(io::Error::other)?;
+    let input = fs::read(case_path)?;
+    let case = Case::from_json(&input).map_err(io::Error::other)?;
+    let case_sha256 = format!("{:x}", Sha256::digest(&input));
     let blockers = case.execution_blockers();
     if !blockers.is_empty() {
         return Err(io::Error::new(
@@ -67,20 +109,14 @@ pub fn execute(case_path: &Path, output: &Path) -> io::Result<()> {
         .open(output.join("worker-events.jsonl"))?;
     let mut recorder = Transcript { file, start };
     let (outcome, cleanup) = fixture_selftest::execute(&case, output, &mut recorder, start, true)?;
-    let mut result = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(output.join("worker-result.json"))?;
-    serde_json::to_writer(&mut result, &WorkerResult { outcome, cleanup })
-        .map_err(io::Error::other)?;
-    result.write_all(b"\n")?;
-    result.sync_all()
+    write_result(&case, output, &case_sha256, None, outcome, cleanup)
 }
 
 /// Internal experimental client worker, launched by the leased supervisor.
 pub fn execute_client(case_path: &Path, output: &Path) -> io::Result<()> {
-    let case = Case::from_json(&fs::read(case_path)?).map_err(io::Error::other)?;
+    let input = fs::read(case_path)?;
+    let case = Case::from_json(&input).map_err(io::Error::other)?;
+    let case_sha256 = format!("{:x}", Sha256::digest(&input));
     let blockers = case.client_probe_blockers();
     if !blockers.is_empty() {
         return Err(io::Error::new(
@@ -98,20 +134,14 @@ pub fn execute_client(case_path: &Path, output: &Path) -> io::Result<()> {
         .open(output.join("worker-events.jsonl"))?;
     let mut recorder = Transcript { file, start };
     let (outcome, cleanup) = crate::client_worker::execute(&case, output, &mut recorder, start)?;
-    let mut result = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(output.join("worker-result.json"))?;
-    serde_json::to_writer(&mut result, &WorkerResult { outcome, cleanup })
-        .map_err(io::Error::other)?;
-    result.write_all(b"\n")?;
-    result.sync_all()
+    write_result(&case, output, &case_sha256, None, outcome, cleanup)
 }
 
 /// Run a bounded, synthetic virtual-audio proof; never starts the product.
 pub fn execute_audio(case_path: &Path, output: &Path, phase: Phase) -> io::Result<()> {
-    let case = Case::from_json(&fs::read(case_path)?).map_err(io::Error::other)?;
+    let input = fs::read(case_path)?;
+    let case = Case::from_json(&input).map_err(io::Error::other)?;
+    let case_sha256 = format!("{:x}", Sha256::digest(&input));
     let blockers = case.execution_blockers();
     if !blockers.is_empty() {
         return Err(io::Error::new(
@@ -266,15 +296,7 @@ pub fn execute_audio(case_path: &Path, output: &Path, phase: Phase) -> io::Resul
                 )
             }
         };
-        let mut result = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(output.join("worker-result.json"))?;
-        serde_json::to_writer(&mut result, &WorkerResult { outcome, cleanup })
-            .map_err(io::Error::other)?;
-        result.write_all(b"\n")?;
-        return result.sync_all();
+        return write_result(&case, output, &case_sha256, Some(phase), outcome, cleanup);
     }
     let report = audio_probe::run(phase, Duration::from_millis(case.deadlines_ms.scenario));
     for parameters in &report.parameters {
@@ -330,21 +352,14 @@ pub fn execute_audio(case_path: &Path, output: &Path, phase: Phase) -> io::Resul
             reason: report.errors.join("; "),
         }
     };
-    let mut result = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(output.join("worker-result.json"))?;
-    serde_json::to_writer(
-        &mut result,
-        &WorkerResult {
-            outcome,
-            cleanup: Cleanup::Verified,
-        },
+    write_result(
+        &case,
+        output,
+        &case_sha256,
+        Some(phase),
+        outcome,
+        Cleanup::Verified,
     )
-    .map_err(io::Error::other)?;
-    result.write_all(b"\n")?;
-    result.sync_all()
 }
 
 /// Internal synthetic process; it never loads or runs the product artifact.

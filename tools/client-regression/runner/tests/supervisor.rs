@@ -339,3 +339,53 @@ fn mismatched_artifact_blocks_before_container_creation() {
     assert!(!journal.contains("container_create_intent"));
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn cleanup_removes_container_when_cleanup_log_cannot_be_created() {
+    let root = temporary();
+    let image = "a".repeat(64);
+    let id = "b".repeat(64);
+    let script = format!(
+        "#!/bin/sh\n\
+         if [ \"$1\" = context ]; then printf 'test'; exit 0; fi\n\
+         if [ \"$1\" = image ]; then printf '[{{\"Id\":\"sha256:{image}\"}}]'; exit 0; fi\n\
+         if [ \"$1\" = create ]; then printf '{id}'; exit 0; fi\n\
+         if [ \"$1\" = container ] && [ \"$2\" = inspect ]; then printf '[{{\"Image\":\"sha256:{image}\",\"HostConfig\":{{\"NetworkMode\":\"none\",\"Privileged\":false,\"Devices\":null,\"CapDrop\":[\"ALL\"]}},\"Mounts\":[]}}]'; exit 0; fi\n\
+         if [ \"$1\" = cp ]; then exit 0; fi\n\
+         if [ \"$1\" = start ]; then /bin/mkdir '{root}/output/docker-10-stdout'; echo startup-failure >&2; exit 1; fi\n\
+         if [ \"$1\" = rm ]; then printf removed > '{root}/removed'; exit 0; fi\n\
+         if [ \"$1\" = container ] && [ \"$2\" = ls ]; then exit 0; fi\n\
+         exit 1\n",
+        root = root.display(),
+    );
+    let docker = root.join("docker");
+    fs::write(&docker, script).unwrap();
+    fs::set_permissions(&docker, fs::Permissions::from_mode(0o700)).unwrap();
+    let artifact = b"synthetic artifact";
+    fs::write(root.join("artifact"), artifact).unwrap();
+    let manifest = serde_json::to_vec(&json!({
+        "artifact_role": "reference",
+        "artifact": {"path": "artifact", "sha256": format!("{:x}", Sha256::digest(artifact))}
+    }))
+    .unwrap();
+    fs::write(root.join("manifest.json"), &manifest).unwrap();
+    let mut case = example("duration-hold.json");
+    case["artifact"]["manifest_sha256"] = json!(format!("{:x}", Sha256::digest(&manifest)));
+    case["environment"]["image_sha256"] = json!(image);
+    fs::write(root.join("case.json"), serde_json::to_vec(&case).unwrap()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rtjam-regression-runner"))
+        .env("PATH", &root)
+        .arg("run")
+        .arg(root.join("case.json"))
+        .arg(root.join("output"))
+        .arg(root.join("manifest.json"))
+        .arg(root.join("artifact"))
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("cleanup reporting failed"), "{stderr}");
+    assert!(stderr.contains("startup-failure"), "{stderr}");
+    assert!(root.join("removed").exists());
+    fs::remove_dir_all(root).unwrap();
+}

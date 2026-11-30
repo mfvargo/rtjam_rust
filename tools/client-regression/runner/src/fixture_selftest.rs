@@ -198,7 +198,12 @@ pub(crate) fn execute(
         }
     }
     if let Some(error) = journal_failure {
-        return Err(error);
+        if primary.code == ResultCode::Passed {
+            primary.code = ResultCode::HarnessError;
+        }
+        primary
+            .reason
+            .push_str(&format!("; evidence incomplete: {error}"));
     }
     for blob in &evidence {
         if let Err(error) = verify_blob(output, blob) {

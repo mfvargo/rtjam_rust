@@ -1,6 +1,6 @@
 //! Experimental single-client hold cases, run only inside the supervised container.
 use crate::audio_fixture::{AudioEvent, AudioFixture, ProbeOptions, StudyOptions};
-use crate::client_actor::ClientProcess;
+use crate::client_actor::{ClientLaunch, ClientProcess};
 use crate::client_stream;
 use crate::evidence::write_blob;
 use crate::fixture_selftest::Recorder;
@@ -10,15 +10,20 @@ use crate::schedule::{Decision, Scheduler};
 use crate::websocket_fixture::{FixtureEvent as WsEvent, WebsocketFixture};
 use crate::{Action, Case, Event, EventKind, Expectation, Fixture, Release, ResultCode};
 use alsa::{ctl::Ctl, Direction};
-use rtjam_regression_peer::udp_stream::{Config as UdpConfig, Report as UdpReport, UdpStreamPeer};
+use rtjam_regression_peer::udp_stream::{Config as UdpConfig, UdpStreamPeer};
 use rtjam_regression_peer::PeerExit;
 use serde_json::json;
 use std::collections::HashMap;
 use std::io;
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::mpsc::RecvTimeoutError;
 use std::thread;
 use std::time::{Duration, Instant};
+
+#[cfg(test)]
+#[path = "client_worker_orchestration_tests.rs"]
+mod orchestration_tests;
 
 struct Failure {
     code: ResultCode,
@@ -41,6 +46,100 @@ struct Resources {
     audio: Option<AudioFixture>,
     client: Option<ClientProcess>,
     udp: Option<UdpStreamPeer>,
+    cleanup_errors: Vec<String>,
+}
+
+trait PcmControl {
+    fn free_subdevices(&self, subdevice: u32, direction: Direction) -> Result<(u32, u32), Failure>;
+}
+
+trait ClientEnvironment {
+    type Control: PcmControl;
+
+    fn start_audio(
+        &mut self,
+        case: &Case,
+        actor: &str,
+        output: &Path,
+        timeout: Duration,
+    ) -> io::Result<AudioFixture>;
+    fn udp_addresses(&self, port: u16) -> io::Result<(u16, SocketAddr)>;
+    fn open_pcm(&mut self) -> Result<Self::Control, Failure>;
+    fn start_client(
+        &mut self,
+        launch: &ClientLaunch,
+        directory: &Path,
+        http: SocketAddr,
+        websocket: SocketAddr,
+        udp: Option<SocketAddr>,
+    ) -> io::Result<ClientProcess>;
+}
+
+struct HostEnvironment;
+
+impl PcmControl for Ctl {
+    fn free_subdevices(&self, subdevice: u32, direction: Direction) -> Result<(u32, u32), Failure> {
+        let info = self
+            .pcm_info(1, subdevice, direction)
+            .map_err(|e| Failure::harness(format!("PCM control: {e}")))?;
+        Ok((info.get_subdevices_count(), info.get_subdevices_avail()))
+    }
+}
+
+impl ClientEnvironment for HostEnvironment {
+    type Control = Ctl;
+
+    fn start_audio(
+        &mut self,
+        case: &Case,
+        actor: &str,
+        output: &Path,
+        timeout: Duration,
+    ) -> io::Result<AudioFixture> {
+        AudioFixture::start_probe(
+            case,
+            actor,
+            output,
+            timeout,
+            ProbeOptions {
+                feeder_prefill: true,
+                separate_clock: true,
+                study: Some(StudyOptions {
+                    threshold: 1024,
+                    offset_us: 0,
+                    stall_ms: 0,
+                    buffered: true,
+                    long: false,
+                }),
+                ..ProbeOptions::default()
+            },
+        )
+    }
+
+    fn udp_addresses(&self, port: u16) -> io::Result<(u16, SocketAddr)> {
+        Ok((
+            port,
+            "127.0.0.1:9991"
+                .parse()
+                .map_err(|e| io::Error::other(format!("UDP client address: {e}")))?,
+        ))
+    }
+
+    fn open_pcm(&mut self) -> Result<Self::Control, Failure> {
+        Ctl::new("hw:Loopback", true)
+            .map_err(|e| Failure::harness(format!("open ALSA control: {e}")))
+    }
+
+    fn start_client(
+        &mut self,
+        launch: &ClientLaunch,
+        directory: &Path,
+        _http: SocketAddr,
+        _websocket: SocketAddr,
+        _udp: Option<SocketAddr>,
+    ) -> io::Result<ClientProcess> {
+        launch.start(Path::new("/tmp/artifact.bin"), directory)
+    }
 }
 
 pub(crate) fn execute(
@@ -49,9 +148,19 @@ pub(crate) fn execute(
     journal: &mut dyn Recorder,
     origin: Instant,
 ) -> io::Result<(Outcome, Cleanup)> {
+    execute_with(case, output, journal, origin, &mut HostEnvironment)
+}
+
+fn execute_with(
+    case: &Case,
+    output: &Path,
+    journal: &mut dyn Recorder,
+    origin: Instant,
+    environment: &mut impl ClientEnvironment,
+) -> io::Result<(Outcome, Cleanup)> {
     let mut resources = Resources::default();
-    let result = exercise(case, output, journal, origin, &mut resources);
-    let mut outcome = match result {
+    let result = exercise(case, output, journal, origin, &mut resources, environment);
+    let outcome = match result {
         Ok(()) => Outcome {
             code: ResultCode::Passed,
             reason: if case.stream_probe.is_some() {
@@ -66,10 +175,28 @@ pub(crate) fn execute(
             reason: error.reason,
         },
     };
+    cleanup_resources(
+        resources,
+        outcome,
+        output,
+        journal,
+        origin,
+        Duration::from_millis(case.deadlines_ms.teardown),
+    )
+}
+
+fn cleanup_resources(
+    mut resources: Resources,
+    mut outcome: Outcome,
+    output: &Path,
+    journal: &mut dyn Recorder,
+    origin: Instant,
+    timeout: Duration,
+) -> io::Result<(Outcome, Cleanup)> {
     let end = Instant::now()
-        .checked_add(Duration::from_millis(case.deadlines_ms.teardown))
+        .checked_add(timeout)
         .ok_or_else(|| io::Error::other("teardown deadline overflow"))?;
-    let mut cleanup_errors = Vec::new();
+    let mut cleanup_errors = std::mem::take(&mut resources.cleanup_errors);
     let mut recording_error = None;
     let remaining = || end.saturating_duration_since(Instant::now());
     if let Some(ws) = resources.websocket.take() {
@@ -113,23 +240,6 @@ pub(crate) fn execute(
                     if let Err(error) = recorded {
                         if recording_error.is_none() {
                             recording_error = Some(error);
-                        }
-                        if let Some(udp) = resources.udp.take() {
-                            match finish_udp(udp, output, journal, origin, remaining()) {
-                                Ok(report) => {
-                                    if let Some(error) = report.failure {
-                                        if outcome.code == ResultCode::Passed {
-                                            outcome = Outcome {
-                                                code: ResultCode::HarnessError,
-                                                reason: format!("UDP stream peer: {error}"),
-                                            };
-                                        }
-                                    }
-                                }
-                                Err(error) => {
-                                    cleanup_errors.push(format!("UDP cleanup/evidence: {error}"))
-                                }
-                            }
                         }
                     }
                     if log.dropped != 0 && outcome.code == ResultCode::Passed {
@@ -175,8 +285,33 @@ pub(crate) fn execute(
             Err(error) => cleanup_errors.push(format!("audio cleanup: {error}")),
         }
     }
+    if let Some(udp) = resources.udp.take() {
+        match udp.shutdown(remaining()) {
+            Ok(report) => {
+                if let Err(error) = client_stream::persist(&report, output, journal, origin) {
+                    if recording_error.is_none() {
+                        recording_error = Some(error);
+                    }
+                }
+                if let Some(error) = report.failure {
+                    if outcome.code == ResultCode::Passed {
+                        outcome = Outcome {
+                            code: ResultCode::HarnessError,
+                            reason: format!("UDP stream peer: {error}"),
+                        };
+                    }
+                }
+            }
+            Err(error) => cleanup_errors.push(format!("UDP cleanup: {error}")),
+        }
+    }
     if let Some(error) = recording_error {
-        return Err(error);
+        if outcome.code == ResultCode::Passed {
+            outcome.code = ResultCode::HarnessError;
+        }
+        outcome
+            .reason
+            .push_str(&format!("; evidence incomplete: {error}"));
     }
     let cleanup = if cleanup_errors.is_empty() {
         Cleanup::Verified
@@ -186,18 +321,6 @@ pub(crate) fn execute(
         }
     };
     Ok((outcome, cleanup))
-}
-
-fn finish_udp(
-    udp: UdpStreamPeer,
-    output: &Path,
-    journal: &mut dyn Recorder,
-    origin: Instant,
-    timeout: Duration,
-) -> io::Result<UdpReport> {
-    let report = udp.shutdown(timeout)?;
-    client_stream::persist(&report, output, journal, origin)?;
-    Ok(report)
 }
 
 fn record_peer_exit(
@@ -210,13 +333,13 @@ fn record_peer_exit(
     match exit {
         Ok(PeerExit::Completed) => journal.record(actor, "peer_stopped", &json!({}))?,
         Ok(PeerExit::Failed(error)) => {
-            journal.record(actor, "peer_failed", &json!({"reason": error.to_string()}))?;
             if outcome.code == ResultCode::Passed {
                 *outcome = Outcome {
                     code: ResultCode::HarnessError,
                     reason: format!("{actor} peer: {error}"),
                 };
             }
+            journal.record(actor, "peer_failed", &json!({"reason": error.to_string()}))?;
         }
         Ok(PeerExit::Panicked) => errors.push(format!("{actor} peer panicked")),
         Err(error) => errors.push(format!("{actor} cleanup: {error}")),
@@ -230,6 +353,7 @@ fn exercise(
     journal: &mut dyn Recorder,
     origin: Instant,
     resources: &mut Resources,
+    environment: &mut impl ClientEnvironment,
 ) -> Result<(), Failure> {
     let (client_id, client_readiness) =
         case.single_client_probe_info().map_err(Failure::harness)?;
@@ -280,47 +404,29 @@ fn exercise(
         .map_err(|e| Failure::harness(format!("start WebSocket: {e}")))?,
     );
     resources.audio = Some(
-        AudioFixture::start_probe(
-            case,
-            audio_id,
-            output,
-            Duration::from_millis(total_ms),
-            ProbeOptions {
-                feeder_prefill: true,
-                separate_clock: true,
-                study: Some(StudyOptions {
-                    threshold: 1024,
-                    offset_us: 0,
-                    stall_ms: 0,
-                    buffered: true,
-                    long: false,
-                }),
-                ..ProbeOptions::default()
-            },
-        )
-        .map_err(|e| Failure::harness(format!("start audio: {e}")))?,
+        environment
+            .start_audio(case, audio_id, output, Duration::from_millis(total_ms))
+            .map_err(|e| Failure::harness(format!("start audio: {e}")))?,
     );
     if let Some(stream) = &case.stream_probe {
+        let (port, expected_sender) = environment
+            .udp_addresses(stream.udp_port)
+            .map_err(|e| Failure::harness(format!("UDP client address: {e}")))?;
         let udp = UdpStreamPeer::start(
-            stream.udp_port,
+            port,
             UdpConfig {
-                expected_sender: "127.0.0.1:9991"
-                    .parse()
-                    .map_err(|e| Failure::harness(format!("UDP client address: {e}")))?,
+                expected_sender,
                 reply: Some(stream.reply()),
                 max_records: 32_768,
                 deadline: Duration::from_millis(total_ms),
             },
         )
         .map_err(|e| Failure::harness(format!("start UDP stream peer: {e}")))?;
-        journal
-            .record(
-                "udp",
-                "ready",
-                &json!({"address": udp.address().to_string()}),
-            )
-            .map_err(|e| Failure::harness(e.to_string()))?;
+        let address = udp.address();
         resources.udp = Some(udp);
+        journal
+            .record("udp", "ready", &json!({"address": address.to_string()}))
+            .map_err(|e| Failure::harness(e.to_string()))?;
     }
     let http = resources.http.as_ref().unwrap();
     let ws = resources.websocket.as_ref().unwrap();
@@ -395,10 +501,9 @@ fn exercise(
             reason: "client probe currently supports Loopback device 1 only".into(),
         });
     }
-    let ctl = Ctl::new("hw:Loopback", true)
-        .map_err(|e| Failure::harness(format!("open ALSA control: {e}")))?;
-    let initial_capture = free_subdevices(&ctl, 0, Direction::Capture)?;
-    let initial_playback = free_subdevices(&ctl, 1, Direction::Playback)?;
+    let ctl = environment.open_pcm()?;
+    let initial_capture = ctl.free_subdevices(0, Direction::Capture)?;
+    let initial_playback = ctl.free_subdevices(1, Direction::Playback)?;
     if initial_capture.0 == 0
         || initial_capture.0 != initial_capture.1
         || initial_playback.0 == 0
@@ -412,17 +517,24 @@ fn exercise(
         .prepare(output)
         .map_err(|e| Failure::harness(format!("prepare client: {e}")))?;
     let mut scheduler = Scheduler::from_case(case, Instant::now()).map_err(Failure::harness)?;
-    let client = launch
-        .start(Path::new("/tmp/artifact.bin"), &directory)
+    let client = environment
+        .start_client(
+            &launch,
+            &directory,
+            http.address(),
+            ws.address(),
+            resources.udp.as_ref().map(UdpStreamPeer::address),
+        )
         .map_err(|e| Failure::harness(format!("start client: {e}")))?;
+    let pid = client.id();
+    resources.client = Some(client);
     journal
         .record(
             client_id,
             "client_started",
-            &json!({"pid": client.id(), "artifact": "/tmp/artifact.bin"}),
+            &json!({"pid": pid, "artifact": "/tmp/artifact.bin"}),
         )
         .map_err(|e| Failure::harness(e.to_string()))?;
-    resources.client = Some(client);
     let mut feeder_started = false;
     let mut capture_started = false;
     let mut recording_started = false;
@@ -470,8 +582,8 @@ fn exercise(
                 "client exited before observations completed",
             ));
         }
-        let capture_free = free_subdevices(&ctl, 0, Direction::Capture)?;
-        let playback_free = free_subdevices(&ctl, 1, Direction::Playback)?;
+        let capture_free = ctl.free_subdevices(0, Direction::Capture)?;
+        let playback_free = ctl.free_subdevices(1, Direction::Playback)?;
         if capture_free.0 != initial_capture.0
             || playback_free.0 != initial_playback.0
             || capture_free.1 < initial_capture.1 - 1
@@ -848,14 +960,17 @@ fn exercise(
                     .udp
                     .take()
                     .ok_or_else(|| Failure::harness("missing UDP peer"))?;
-                let report = finish_udp(
-                    udp,
-                    output,
-                    journal,
-                    origin,
-                    Duration::from_millis(case.deadlines_ms.teardown),
-                )
-                .map_err(|e| Failure::harness(format!("finish UDP: {e}")))?;
+                let report = match udp.shutdown(Duration::from_millis(case.deadlines_ms.teardown)) {
+                    Ok(report) => report,
+                    Err(error) => {
+                        resources
+                            .cleanup_errors
+                            .push(format!("UDP cleanup: {error}"));
+                        return Err(Failure::harness(format!("finish UDP: {error}")));
+                    }
+                };
+                client_stream::persist(&report, output, journal, origin)
+                    .map_err(|e| Failure::harness(format!("UDP evidence incomplete: {e}")))?;
                 if let Some(error) = &report.failure {
                     return Err(Failure::harness(format!("UDP peer: {error}")));
                 }
@@ -896,13 +1011,6 @@ fn exercise(
     }
 }
 
-fn free_subdevices(ctl: &Ctl, subdevice: u32, direction: Direction) -> Result<(u32, u32), Failure> {
-    let info = ctl
-        .pcm_info(1, subdevice, direction)
-        .map_err(|e| Failure::harness(format!("PCM control: {e}")))?;
-    Ok((info.get_subdevices_count(), info.get_subdevices_avail()))
-}
-
 fn completed_http_responses(observed: &[Event], actor: &str) -> usize {
     observed
         .iter()
@@ -913,6 +1021,102 @@ fn completed_http_responses(observed: &[Event], actor: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::{Ipv4Addr, UdpSocket};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    struct TestRecorder {
+        events: Vec<String>,
+        fail: bool,
+    }
+
+    impl Recorder for TestRecorder {
+        fn record(&mut self, _: &str, event: &str, _: &serde_json::Value) -> io::Result<()> {
+            if self.fail {
+                return Err(io::Error::other("injected journal failure"));
+            }
+            self.events.push(event.into());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn early_failures_stop_udp_and_preserve_evidence_or_report_write_failure() {
+        for (fail_recording, fail_evidence) in [(false, false), (true, false), (false, true)] {
+            let root = std::env::temp_dir().join(format!(
+                "client-cleanup-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir(&root).unwrap();
+            let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let peer = UdpStreamPeer::start(
+                0,
+                UdpConfig {
+                    expected_sender: sender.local_addr().unwrap(),
+                    reply: None,
+                    max_records: 16,
+                    deadline: Duration::from_secs(5),
+                },
+            )
+            .unwrap();
+            let address = peer.address();
+            let packet = [0u8; 28];
+            sender.send_to(&packet, address).unwrap();
+            let end = Instant::now() + Duration::from_secs(1);
+            while peer.received_count() == 0 && !peer.is_finished() && Instant::now() < end {
+                thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(peer.received_count(), 1);
+            let mut command = std::process::Command::new("/bin/sh");
+            command.args(["-c", "printf client-output; exit 17"]);
+            let client = ClientProcess::start(command).unwrap();
+            let end = Instant::now() + Duration::from_secs(2);
+            while !client.has_exited().unwrap() && Instant::now() < end {
+                thread::sleep(Duration::from_millis(1));
+            }
+            assert!(client.has_exited().unwrap());
+            if fail_evidence {
+                std::fs::write(root.join("client-stdout.bin"), b"existing").unwrap();
+            }
+            let mut recorder = TestRecorder {
+                events: Vec::new(),
+                fail: fail_recording,
+            };
+            let (outcome, cleanup) = cleanup_resources(
+                Resources {
+                    udp: Some(peer),
+                    client: Some(client),
+                    ..Resources::default()
+                },
+                Outcome {
+                    code: ResultCode::CaseTimeout,
+                    reason: "missing status".into(),
+                },
+                &root,
+                &mut recorder,
+                Instant::now() - Duration::from_secs(1),
+                Duration::from_secs(2),
+            )
+            .unwrap();
+            assert_eq!(outcome.code, ResultCode::CaseTimeout);
+            assert!(matches!(cleanup, Cleanup::Verified));
+            assert!(UdpSocket::bind(address).is_ok());
+            assert!(root.join("udp-datagrams.bin").exists());
+            if fail_recording || fail_evidence {
+                assert!(outcome.reason.contains("evidence incomplete"));
+            }
+            if !fail_recording {
+                assert!(root.join("udp-index.json").exists());
+                assert!(recorder
+                    .events
+                    .iter()
+                    .any(|event| event == "datagram_index"));
+            }
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
 
     #[test]
     fn http_completion_counts_held_and_unheld_responses() {
@@ -929,6 +1133,84 @@ mod tests {
             response("other", "ping", EventKind::HttpResponseReleased),
         ];
         assert_eq!(completed_http_responses(&events, "api"), 2);
+    }
+
+    #[test]
+    fn peer_failure_survives_journal_failure() {
+        let mut recorder = TestRecorder {
+            events: Vec::new(),
+            fail: true,
+        };
+        let mut outcome = Outcome {
+            code: ResultCode::Passed,
+            reason: "matched".into(),
+        };
+        let mut errors = Vec::new();
+        let result = record_peer_exit(
+            "http",
+            Ok(PeerExit::Failed(io::Error::other("peer failed"))),
+            &mut recorder,
+            &mut outcome,
+            &mut errors,
+        );
+        assert!(result.is_err());
+        assert_eq!(outcome.code, ResultCode::HarnessError);
+        assert!(outcome.reason.contains("peer failed"));
+        assert!(errors.is_empty());
+    }
+
+    #[test]
+    fn failed_udp_peer_is_joined_and_its_report_is_saved() {
+        let root = std::env::temp_dir().join(format!(
+            "udp-peer-failure-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let expected = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let other = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let peer = UdpStreamPeer::start(
+            0,
+            UdpConfig {
+                expected_sender: expected.local_addr().unwrap(),
+                reply: None,
+                max_records: 16,
+                deadline: Duration::from_secs(5),
+            },
+        )
+        .unwrap();
+        let address = peer.address();
+        other.send_to(&[0u8; 28], address).unwrap();
+        let end = Instant::now() + Duration::from_secs(1);
+        while !peer.is_finished() && Instant::now() < end {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(peer.is_finished());
+        let mut recorder = TestRecorder {
+            events: Vec::new(),
+            fail: false,
+        };
+        let (outcome, cleanup) = cleanup_resources(
+            Resources {
+                udp: Some(peer),
+                ..Resources::default()
+            },
+            Outcome {
+                code: ResultCode::Passed,
+                reason: "matched".into(),
+            },
+            &root,
+            &mut recorder,
+            Instant::now() - Duration::from_secs(1),
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert_eq!(outcome.code, ResultCode::HarnessError);
+        assert!(outcome.reason.contains("unexpected UDP sender"));
+        assert!(matches!(cleanup, Cleanup::Verified));
+        assert!(root.join("udp-index.json").exists());
+        assert!(UdpSocket::bind(address).is_ok());
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
 

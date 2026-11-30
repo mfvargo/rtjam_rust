@@ -397,6 +397,16 @@ command logs, staged files and `worker/` evidence remain in the private output
 directory. A fixture-only success is not a client, interoperability or parity
 result. Exit status is 0 for pass, 2 for blocked and 1 for other outcomes.
 
+The internal worker result binds the case and attempt IDs, SHA-256 of the
+exact case bytes, optional synthetic-audio phase, and transcript length and
+SHA-256. Import verifies those bindings and referenced raw blobs. A pass also
+requires the declared events and mode-specific evidence: HTTP exchanges,
+client logs, WebSocket traffic and capture, stream UDP records and verification,
+or the records required by the synthetic audio phase. This is an integrity
+and completeness check, not authentication against a malicious worker. The
+host and worker must use the same runner build; older result files are not
+compatible.
+
 SIGINT/SIGTERM request cancellation and container removal. The runner records
 a uniquely named container-create intent before calling Docker, removes the
 known container, and checks for its absence; it reports cleanup failure while
@@ -404,10 +414,21 @@ retaining the primary outcome if removal or confirmation fails. A failed
 worker is stopped before evidence collection. If collection itself fails, the
 error is recorded and evidence may be incomplete. An unconfirmed Docker
 create is a cleanup failure with the recovery name and owner label, even if a
-best-effort removal succeeds. SIGKILL, host failure or loss of Docker
+best-effort removal succeeds. Cleanup commands use bounded pipe collection
+independently of log-file or journal writes; reporting failures are returned
+with the primary outcome and cleanup status instead of preventing safe
+removal or restoration. The client worker shuts down acquired peers and
+client/audio resources on early failure, persisting UDP reports where possible
+and reporting incomplete evidence when recording fails. SIGKILL, host failure or loss of Docker
 connectivity can prevent terminal recording and cleanup; inspect the retained
 create intent and the specific labeled container before manual recovery.
 The device-free `run` path does not use the audio lease or its recovery.
+
+Offline client-worker tests drive early child exit, missing post-mute status,
+and an injected capture failure through the observation loop and teardown.
+They use real local HTTP, WebSocket and UDP peers and a child process, but
+simulate the PCM/audio boundary and client protocol traffic; they are not
+real-client or ALSA failure-injection tests.
 
 ### Single-case host audio lifecycle
 
@@ -679,8 +700,7 @@ remain available for review.
 - [journal.rs](../../tools/client-regression/runner/src/journal.rs) writes a
   new JSONL journal with runner-assigned sequence/monotonic receipt time and
   UTC epoch time. It preserves a primary failure if cleanup fails and refuses a
-  passing result without verified cleanup. The current supervisor remains
-  limited to the fixture-only Docker path.
+  passing result without verified cleanup.
 - [evidence.rs](../../tools/client-regression/runner/src/evidence.rs) writes
   new case-owned raw blobs and verifies their length and SHA-256. Callers must
   provide a private case directory and retain the evidence references.
@@ -707,7 +727,8 @@ remain available for review.
   original 8192-frame pattern cannot detect loss of a whole period; the
   longer-period probe oracle is separate. The
   [synthetic workers](../../tools/client-regression/runner/src/audio_probe.rs)
-  do not yet provide case-driven client audio fixtures.
+  do not themselves run the product client; the experimental client worker
+  uses a separate case-driven audio fixture.
 
 The [controller work item](../work-items/testing/rust-environment-controller.md)
 owns remaining schema work, supervisor and host-lifecycle expansion, general

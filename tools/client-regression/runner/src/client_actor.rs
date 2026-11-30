@@ -141,7 +141,7 @@ fn collect(mut input: impl Read) -> io::Result<CapturedLog> {
 }
 
 impl ClientProcess {
-    fn start(mut command: Command) -> io::Result<Self> {
+    pub(crate) fn start(mut command: Command) -> io::Result<Self> {
         command
             .process_group(0)
             .stdout(Stdio::piped())

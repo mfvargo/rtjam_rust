@@ -2,7 +2,7 @@
 
 ## Status and purpose
 
-**Planned:** refine the working case-driven Docker harness before expanding it
+**In progress:** refine the working case-driven Docker harness before expanding it
 into a broad client regression suite. The current runner has demonstrated a
 narrow, real-client functional slice: local registration and WebSocket control,
 virtual ALSA input/output, deterministic UDP observation and injection, remote
@@ -60,6 +60,45 @@ diagnostic experiments should remain case-specific or external.
 
 **Purpose:** ensure failures leave enough trustworthy evidence and do not
 silently skip peer shutdown, container removal or host recovery.
+
+**Status: complete.** Acquired client resources are cleaned up on early
+failure; UDP reports are persisted or evidence incompleteness is reported.
+The supervisor proceeds with safe cleanup despite cleanup reporting failures,
+gates audio restoration on confirmed container absence, and validates worker
+identity, transcript, referenced blobs and mode-specific pass evidence.
+Offline tests exercise early client exit, missing post-mute status and a
+capture failure through the client-worker observation loop and teardown. They
+use a real child process and local HTTP, WebSocket and UDP peers, with a
+simulated PCM/audio boundary and scripted client traffic; they do not execute
+the product client or real ALSA. The tests verify retained UDP evidence and
+peer/process shutdown. Additional tests cover failed UDP and HTTP peers,
+evidence and journal writes, removal despite a failed cleanup log,
+restoration gating, and corrupt or incomplete imported evidence.
+
+After adding the test seam, all 98 runner tests passed. On `genie1`, final
+runner SHA-256
+`62a1d08d686a4236327c35d66fcfa8ddff8a6198135dfe1d5b63a4a39b8cd786`
+passed the real-client stream and observed-event cases. Independent checks
+verified result identities, transcript and blob hashes, stream UDP/PCM
+predicates and cleanup. The timer was restored, inspected Loopback PCMs were
+closed, and no owned container or active recovery intent remained. The
+archive is retained in the session workspace as
+`files/client-hardening/final-v4.tar` (SHA-256
+`5899b068f361ae808661e58df92764e189bf9b00fc0e4023919e9523548598e4`).
+
+Before the test seam, runner SHA-256
+`7186deb4ae2d47d5988c1d9dd329624ad7e3d70b86b5ca363781ebb4930fd137`
+passed the existing real-client stream, duration and observed-event cases,
+and synthetic `parameters-exact` and `markers` probes. Independent checks
+verified identities, transcript and blob hashes, the stream UDP/PCM predicates,
+and cleanup; the timer was restored, inspected Loopback PCMs were closed, and
+no owned container or active recovery intent remained. The real-client and
+audio archives are retained in the session workspace as
+`files/client-hardening/final-v3.tar` (SHA-256
+`608ccdfd921c3a0a1797568cf98ec613a257ed020f933445eeac2b51b9299b6d`)
+and `files/client-hardening/audio-v3.tar` (SHA-256
+`09c11b716b8c2cda4a1f6b495f4081472f148edf0fb44c02d79d5c85c2c98374`).
+These runs do not establish live service interoperability or longevity.
 
 Address the known control-flow risks in the client worker and supervisor:
 

@@ -240,6 +240,65 @@ pub struct AudioFixture {
 }
 
 impl AudioFixture {
+    #[cfg(test)]
+    pub(crate) fn simulated_capture(output: &Path, fail: bool) -> io::Result<Self> {
+        let output = output.to_path_buf();
+        let ready = Arc::new(AtomicBool::new(true));
+        let activate = Arc::new(AtomicBool::new(false));
+        let capture = Arc::new(AtomicBool::new(false));
+        let record = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (sender, events) = mpsc::channel();
+        let worker_record = record.clone();
+        let worker_stop = stop.clone();
+        let worker = thread::spawn(move || {
+            sender
+                .send(AudioEvent::Ready {
+                    parameters: Vec::new(),
+                    clock_frames: 0,
+                    at: Instant::now(),
+                })
+                .map_err(io::Error::other)?;
+            while !worker_stop.load(Ordering::Acquire) {
+                if worker_record.load(Ordering::Acquire) {
+                    if fail {
+                        let reason = "injected PCM capture failure";
+                        sender
+                            .send(AudioEvent::Failure {
+                                reason: reason.into(),
+                                at: Instant::now(),
+                            })
+                            .map_err(io::Error::other)?;
+                        return Err(io::Error::other(reason));
+                    }
+                    let raw = write_blob(&output, CAPTURE_FILE, &vec![0; 48_000 * 4])?;
+                    sender
+                        .send(AudioEvent::Capture {
+                            capture_id: "capture-1".into(),
+                            raw,
+                            at: Instant::now(),
+                        })
+                        .map_err(io::Error::other)?;
+                    break;
+                }
+                thread::sleep(POLL);
+            }
+            while !worker_stop.load(Ordering::Acquire) {
+                thread::sleep(POLL);
+            }
+            Ok(())
+        });
+        Ok(Self {
+            ready,
+            activate,
+            capture,
+            record,
+            stop,
+            events,
+            worker: Some(worker),
+        })
+    }
+
     /// Open only declared virtual devices. The caller must establish the audio lease.
     pub fn start(case: &Case, actor: &str, output: &Path, timeout: Duration) -> io::Result<Self> {
         Self::start_inner(case, actor, output, timeout, None)

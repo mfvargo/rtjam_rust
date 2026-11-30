@@ -54,6 +54,11 @@ pub struct Journal {
 }
 
 impl Journal {
+    #[cfg(test)]
+    pub(crate) fn poison_for_test(&mut self) {
+        self.poisoned = true;
+    }
+
     pub fn create(path: &Path, run_id: &str, case_id: &str, attempt_id: &str) -> io::Result<Self> {
         for (label, value) in [
             ("run_id", run_id),

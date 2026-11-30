@@ -455,6 +455,8 @@ backlog. Record completed/blocked states here in the integration pass.
   OS/service/script model with OCI container delivery and any narrowly
   justified hybrid option. This task investigates tradeoffs; it does not
   authorize choosing or implementing a direction.
+- **Bench plan:** [Pi 4 native vs. Docker feasibility test](../testing/client-docker-feasibility.md)
+  defines controlled and deployment comparisons. It is not hardware evidence.
 - **Start:** [runtime and development](../../architecture/runtime-and-development.md) build,
   launch, and deployment sections; [Cargo.toml](../../../Cargo.toml),
   [Makefile](../../../Makefile), [Pi scripts/services](../../pi-scripts),

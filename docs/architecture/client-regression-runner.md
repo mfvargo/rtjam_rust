@@ -5,7 +5,8 @@ a narrow version 1 JSON case descriptor and provides test-only scheduler,
 journal, lease, audio and HTTP fixture primitives. It is separate from the
 product Cargo package and does not depend on product code. The runner CLI
 supports descriptor validation, a fixture self-test, fixture-only Docker
-`run` and single-case host-audio `run-audio` paths, and audio recovery:
+`run` and single-case host-audio `run-audio` paths, a synthetic audio probe,
+and audio recovery:
 
 ```sh
 cargo run --manifest-path tools/client-regression/runner/Cargo.toml -- \
@@ -96,8 +97,8 @@ An audio fixture names feeder/recorder endpoints on the opposite sides of the
 client's PCM pair, a capture ID and frame count, and a continuous sequence
 input with an initial frame index. `audio_ready` means the fixture is armed;
 `audio_capture_recorded` identifies a capture, not a waveform comparison.
-Actual feeder/recorder operation, capture alignment and audio assertions are
-not implemented. The example input pattern is periodic and inherits the
+Case-driven feeder/recorder operation, capture alignment and audio assertions
+are not implemented. The example input pattern is periodic and inherits the
 [sequence verifier](../../tools/client-regression/runner/src/signal.rs)'s
 8192-frame limitation.
 
@@ -257,6 +258,57 @@ configuration matrix, arbitrary actor executable, or broader suite cases are
 implemented. Actor supervision, actual WebSocket observations and virtual audio
 remain blocked regardless of syntactic validation.
 
+### Synthetic audio probe
+
+The opt-in `audio-probe` runs synthetic workers through the same local-host
+audio lease, container supervisor, journal and recovery lifecycle:
+
+```sh
+sudo -A /path/to/rtjam-regression-runner audio-probe \
+  /path/to/fixture-case.json /path/to/new-output-dir \
+  /path/to/manifest.json /path/to/artifact sequence
+```
+
+Phases are `markers`, `swapped`, `silence-a`, `silence-b`, `sequence`, and
+`parameters-exact`. The fixture-only case supplies the pinned image and
+artifact identities and deadlines; its HTTP schedule and expectations are
+**not executed**. The probe's outcome is not a case pass or client parity.
+The host prerequisites and recovery commands above apply. Unsupported client
+cases remain blocked. Every streaming phase starts a dummy clock and synthetic
+writers/readers on both loopback cables, records negotiated parameters, clock
+progress and bounded worker traces, and verifies two 512-frame raw captures.
+Trace overflow is counted. PCM errors, deadline expiration and incomplete
+captures fail the probe; they are not retried. Raw PCM blobs and their hashes
+are imported into the T02 journal. The surrounding host lifecycle checks
+container removal, PCM owners and timer restoration.
+
+Streaming uses nonblocking opens and the C probe's `*_near` setters, including
+the client's mmap playback access and threshold; the Rust mmap interface
+requires explicit playback start. `parameters-exact` instead opens all four
+endpoints with the client's blocking-open/exact-setter style and records
+negotiated values, without streaming. A blocking open is bounded externally
+by the supervisor's worker deadline, not by an in-process timer. It is not
+proof that the product itself starts or streams successfully.
+
+The independent marker oracle checks the literal patterns and silence. The
+separate counter oracle checks nonconstant samples in both channels with a
+32-bit frame-counter period; it detects a gap or duplicate of 8192 frames,
+unlike the existing case `sequence` pattern. Probe alignment derives the
+first counter from the capture and bounds it by frames written; it cannot
+prove that frames were not lost before the aligned window. The counter wraps
+after 2^32 frames. This probe-specific sequence does not change the case
+descriptor's existing sequence pattern or enable `virtual_audio_v1` cases.
+
+On `genie1`, two fresh Rust runs of each marker and silence phase matched
+the retained C runs' 512-frame raw captures for both cables and all five
+streaming parameter sets; clock progression and cleanup were verified.
+Two blocking/exact parameter runs matched the C near/nonblocking negotiated
+values. Two final-build counter runs passed. Earlier attempts, including two
+PCM XRUNs and a Docker teardown timeout followed by successful recovery, are
+retained alongside successes. They are not evidence of stable continuous
+audio; their causes remain unestablished. The C probe and the raw evidence
+remain available for review.
+
 ## Additional primitives and limits
 
 - [journal.rs](../../tools/client-regression/runner/src/journal.rs) writes a
@@ -287,8 +339,10 @@ remain blocked regardless of syntactic validation.
   close errors, so post-run device ownership must be verified separately.
 - [signal.rs](../../tools/client-regression/runner/src/signal.rs) verifies an
   explicitly sized S16_LE stereo sequence independently of product code. Its
-  8192-frame periodic pattern cannot detect loss of a whole period; no feeder
-  or real capture is wired to it yet.
+  original 8192-frame pattern cannot detect loss of a whole period; the
+  longer-period probe oracle is separate. The
+  [synthetic workers](../../tools/client-regression/runner/src/audio_probe.rs)
+  do not yet provide case-driven client audio fixtures.
 
 The [controller work item](../work-items/testing/rust-environment-controller.md)
 owns the remaining schema work, supervisor and host-lifecycle expansion,

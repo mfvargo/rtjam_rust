@@ -4,6 +4,8 @@ use std::fmt;
 
 mod actors;
 pub mod audio_host;
+pub mod audio_pcm;
+pub mod audio_probe;
 pub mod evidence;
 pub mod fixture_selftest;
 pub mod host_audio;

@@ -1,4 +1,5 @@
 use crate::audio_host::VirtualAudioObservation;
+use crate::audio_probe::Phase;
 use crate::evidence::{verify_blob, write_blob, RawEvidence};
 use crate::host_audio::{self, HostAudioSession};
 use crate::journal::{Cleanup, Journal, Outcome, TerminalResult};
@@ -328,7 +329,7 @@ pub fn run(
     manifest: &Path,
     artifact: &Path,
 ) -> io::Result<TerminalResult> {
-    run_mode(input, output, manifest, artifact, false)
+    run_mode(input, output, manifest, artifact, false, None)
 }
 
 /// Run a fixture-only, single-case audio suite on the local Docker host.
@@ -339,7 +340,19 @@ pub fn run_audio(
     artifact: &Path,
 ) -> io::Result<TerminalResult> {
     host_audio::require_root()?;
-    run_mode(input, output, manifest, artifact, true)
+    run_mode(input, output, manifest, artifact, true, None)
+}
+
+/// Exercise synthetic audio workers inside the same leased host lifecycle.
+pub fn run_audio_probe(
+    input: &[u8],
+    output: &Path,
+    manifest: &Path,
+    artifact: &Path,
+    phase: Phase,
+) -> io::Result<TerminalResult> {
+    host_audio::require_root()?;
+    run_mode(input, output, manifest, artifact, true, Some(phase))
 }
 
 /// Recover a stale local audio suite described by the durable host intent.
@@ -483,6 +496,7 @@ fn run_mode(
     manifest: &Path,
     artifact: &Path,
     audio_enabled: bool,
+    audio_phase: Option<Phase>,
 ) -> io::Result<TerminalResult> {
     let case = Case::from_json(input).map_err(io::Error::other)?;
     let blockers = case.execution_blockers();
@@ -495,7 +509,11 @@ fn run_mode(
     fs::DirBuilder::new().mode(0o700).create(output)?;
     let mut journal = Journal::create(
         &output.join("journal.jsonl"),
-        "container-run",
+        if audio_phase.is_some() {
+            "audio-probe"
+        } else {
+            "container-run"
+        },
         &case.case_id,
         &case.attempt_id,
     )?;
@@ -513,6 +531,20 @@ fn run_mode(
     let mut audio_session: Option<HostAudioSession> = None;
     let mut uncertain_audio_intent = false;
     let active = (|| -> Result<Outcome, Failure> {
+        if let Some(phase) = audio_phase {
+            docker
+                .journal
+                .record(
+                    "runner",
+                    "synthetic_audio_probe_scope",
+                    &json!({
+                        "phase": phase.name(),
+                        "case_schedule_and_expectations_executed": false,
+                        "product_client_executed": false
+                    }),
+                )
+                .map_err(|e| Failure::harness(e.to_string()))?;
+        }
         let startup = deadline(case.deadlines_ms.startup)?;
         let context = docker.command(&["context", "show"], startup)?;
         let context = context.trim();
@@ -746,17 +778,18 @@ fn run_mode(
             .and_then(|v| v.checked_add(case.deadlines_ms.teardown))
             .ok_or_else(|| Failure::harness("worker deadline overflow"))?;
         worker_started = true;
-        docker.command(
-            &[
-                "exec",
-                &id,
-                "/tmp/runner.bin",
-                "internal-worker",
+        let mut args = vec!["exec", &id, "/tmp/runner.bin"];
+        if let Some(phase) = audio_phase {
+            args.extend([
+                "internal-audio-probe",
                 "/tmp/case.json",
                 "/tmp/worker",
-            ],
-            deadline(total)?,
-        )?;
+                phase.name(),
+            ]);
+        } else {
+            args.extend(["internal-worker", "/tmp/case.json", "/tmp/worker"]);
+        }
+        docker.command(&args, deadline(total)?)?;
         Ok(Outcome {
             code: ResultCode::Passed,
             reason: "worker completed; awaiting evidence and cleanup".into(),

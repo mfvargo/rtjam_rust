@@ -1,10 +1,11 @@
+use rtjam_regression_runner::audio_probe::Phase;
 use rtjam_regression_runner::{fixture_selftest, supervisor, worker, Case, ResultCode};
 use std::env;
 use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: rtjam-regression-runner validate <case.json> | fixture-self-test <case.json> <new-output-dir> | run|run-audio <case.json> <new-output-dir> <manifest.json> <artifact> | audio-recover <new-output-dir> [--confirm-absent]";
+const USAGE: &str = "usage: rtjam-regression-runner validate <case.json> | fixture-self-test <case.json> <new-output-dir> | run|run-audio <case.json> <new-output-dir> <manifest.json> <artifact> | audio-probe <case.json> <new-output-dir> <manifest.json> <artifact> <phase> | audio-recover <new-output-dir> [--confirm-absent]";
 
 fn main() -> ExitCode {
     match run() {
@@ -19,6 +20,69 @@ fn main() -> ExitCode {
 fn run() -> Result<ExitCode, String> {
     let mut args = env::args_os().skip(1);
     let command = args.next().ok_or("missing command")?;
+    if command == "internal-audio-probe" {
+        let case = args.next().ok_or("missing internal case path")?;
+        let output = args.next().ok_or("missing internal output path")?;
+        let phase = args.next().ok_or("missing audio phase")?;
+        if args.next().is_some() {
+            return Err("too many internal audio arguments".into());
+        }
+        let phase = Phase::parse(phase.to_str().ok_or("invalid audio phase")?)
+            .ok_or("unknown audio phase")?;
+        return worker::execute_audio(Path::new(&case), Path::new(&output), phase)
+            .map(|()| ExitCode::SUCCESS)
+            .map_err(|error| format!("internal audio probe failed: {error}"));
+    }
+    if command == "audio-probe" {
+        let case_path = args.next().ok_or("missing case path")?;
+        let output = args.next().ok_or("missing output directory")?;
+        let manifest = args.next().ok_or("missing manifest")?;
+        let artifact = args.next().ok_or("missing artifact")?;
+        let phase = args.next().ok_or("missing audio phase")?;
+        if args.next().is_some() {
+            return Err("too many audio probe arguments".into());
+        }
+        let phase = Phase::parse(phase.to_str().ok_or("invalid audio phase")?)
+            .ok_or("unknown audio phase")?;
+        let input = fs::read(&case_path)
+            .map_err(|error| format!("cannot read {}: {error}", case_path.to_string_lossy()))?;
+        let case =
+            Case::from_json(&input).map_err(|error| format!("case validation failed: {error}"))?;
+        let blockers = case.execution_blockers();
+        if !blockers.is_empty() {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "scope": "synthetic_audio_probe",
+                    "result": {
+                        "outcome": {"code": "blocked", "reason": blockers.join("; ")},
+                        "prior_outcome": null,
+                        "cleanup": {"status": "not_allocated"}
+                    }
+                })
+            );
+            return Ok(ExitCode::from(2));
+        }
+        let _signals = supervisor::SignalGuard::install()
+            .map_err(|error| format!("install cancellation handlers: {error}"))?;
+        let result = supervisor::run_audio_probe(
+            &input,
+            Path::new(&output),
+            Path::new(&manifest),
+            Path::new(&artifact),
+            phase,
+        )
+        .map_err(|error| format!("audio probe failed: {error}"))?;
+        println!(
+            "{}",
+            serde_json::json!({"scope": "synthetic_audio_probe", "result": result})
+        );
+        return Ok(match result.outcome.code {
+            ResultCode::Passed => ExitCode::SUCCESS,
+            ResultCode::Blocked => ExitCode::from(2),
+            _ => ExitCode::FAILURE,
+        });
+    }
     if command == "audio-recover" {
         let output = args.next().ok_or("missing recovery output directory")?;
         let option = args.next();

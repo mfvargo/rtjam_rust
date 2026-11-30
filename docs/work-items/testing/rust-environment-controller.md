@@ -182,7 +182,7 @@ This is one case per audio lease, not yet a multi-case suite. It neither
 starts audio workers nor runs the product client; device visibility and
 permissions are not an audio-stream or parity test.
 
-### 5. Port and prove the audio workers (E04)
+### 5. Port and prove the audio workers (E04) — synthetic proof complete
 
 - Implement the Rust dummy clock, stereo feeder and recorder, and connect them
   to the supervisor and independent verifier. Reconcile the client's exact
@@ -195,6 +195,29 @@ permissions are not an audio-stream or parity test.
   corruption test. The existing 8192-frame repeating verifier alone cannot
   establish detection of loss of a full period. Keep the C probe and evidence
   until the comparison is reviewed.
+
+**Result:** A supervised, explicitly synthetic `audio-probe` now starts the
+Rust dummy clock and both cables' feeder/recorder counterparts under the E02
+lease. On `genie1`, two fresh Rust containers per phase produced matching
+512-frame captures on both cables for markers, swapped markers and each
+silence phase. Independent comparison against the retained two-container C
+spike runs also matched the five requested/negotiated streaming parameter
+sets and clock progress. Two blocking-open/exact-setter parameter runs matched
+the four C near-setter results; they did not stream. Two sequence runs passed
+with a new 32-bit-period counter varying both channels; independent unit
+tests reject swaps, duplicates and a jump of 8192 frames. Raw captures,
+parameters, bounded traces, clock state, cleanup journals and comparison
+results are retained in the session workspace. The C probe remains in place.
+
+The evidence also includes failures: the first Rust port needed an explicit
+mmap playback start, one Docker teardown exceeded its budget and required
+successful recovery, and two later attempts hit PCM XRUNs despite verified
+cleanup. Their causes are not established; later passing runs do not erase
+them or establish reference stability. Longer continuity and XRUN
+characterization remain E08. This completes the **synthetic worker proof**,
+not case-driven client audio fixtures: the probe does not run case schedules
+or the product, and `virtual_audio_v1` cases stay blocked until the workers
+are integrated with real actors.
 
 ### 6. Supply the client-facing peer interfaces (E05, T04, T06)
 
@@ -260,7 +283,7 @@ permissions are not an audio-stream or parity test.
   liveness. Release-gate calibration and five planned reference replays remain
   later work (E08), not a claim made by this slice.
 
-**Next task:** Task 5. E07 diagnostics, E08 longer continuity/soak and the
+**Next task:** Task 6. E07 diagnostics, E08 longer continuity/soak and the
 remaining regression inventory follow the slice unless a prerequisite above
 specifically requires part of them.
 

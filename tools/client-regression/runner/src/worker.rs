@@ -1,6 +1,8 @@
+use crate::audio_probe::{self, Phase};
+use crate::evidence::write_blob;
 use crate::fixture_selftest::{self, Recorder};
 use crate::journal::{Cleanup, Outcome};
-use crate::Case;
+use crate::{Case, ResultCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs::{self, File, OpenOptions};
@@ -69,6 +71,95 @@ pub fn execute(case_path: &Path, output: &Path) -> io::Result<()> {
         .open(output.join("worker-result.json"))?;
     serde_json::to_writer(&mut result, &WorkerResult { outcome, cleanup })
         .map_err(io::Error::other)?;
+    result.write_all(b"\n")?;
+    result.sync_all()
+}
+
+/// Run a bounded, synthetic virtual-audio proof; never starts the product.
+pub fn execute_audio(case_path: &Path, output: &Path, phase: Phase) -> io::Result<()> {
+    let case = Case::from_json(&fs::read(case_path)?).map_err(io::Error::other)?;
+    let blockers = case.execution_blockers();
+    if !blockers.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            blockers.join("; "),
+        ));
+    }
+    let start = Instant::now();
+    fs::DirBuilder::new().mode(0o700).create(output)?;
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(output.join("worker-events.jsonl"))?;
+    let mut recorder = Transcript { file, start };
+    let report = audio_probe::run(phase, Duration::from_millis(case.deadlines_ms.scenario));
+    for parameters in &report.parameters {
+        recorder.record(
+            "audio",
+            "pcm_parameters",
+            &serde_json::to_value(parameters)?,
+        )?;
+    }
+    if phase != Phase::ParametersExact {
+        recorder.record(
+            "audio",
+            "clock_health",
+            &serde_json::json!({
+                "ready_frames": report.clock_ready_frames,
+                "final_frames": report.clock_final_frames,
+                "ready_running": report.clock_ready_running,
+                "final_running": report.clock_final_running,
+            }),
+        )?;
+    }
+    for worker in &report.workers {
+        let raw = if worker.capture.is_empty() {
+            None
+        } else {
+            Some(write_blob(
+                output,
+                &format!("{}.pcm", worker.role),
+                &worker.capture,
+            )?)
+        };
+        recorder.record(
+            worker.role,
+            "audio_worker",
+            &serde_json::json!({
+                "frames": worker.frames, "first_frame": worker.first_frame,
+                "error": worker.error, "trace": worker.trace,
+                "dropped_trace_events": worker.dropped_trace_events, "raw": raw,
+            }),
+        )?;
+    }
+    let outcome = if report.errors.is_empty() {
+        Outcome {
+            code: ResultCode::Passed,
+            reason: format!(
+                "synthetic audio {} probe passed; case schedule and product client were not run",
+                phase.name()
+            ),
+        }
+    } else {
+        Outcome {
+            code: ResultCode::HarnessError,
+            reason: report.errors.join("; "),
+        }
+    };
+    let mut result = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(output.join("worker-result.json"))?;
+    serde_json::to_writer(
+        &mut result,
+        &WorkerResult {
+            outcome,
+            cleanup: Cleanup::Verified,
+        },
+    )
+    .map_err(io::Error::other)?;
     result.write_all(b"\n")?;
     result.sync_all()
 }

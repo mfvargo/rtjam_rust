@@ -189,4 +189,35 @@ fn client_case_is_reported_blocked_before_creating_output() {
         assert_eq!(result["result"]["outcome"]["code"], "blocked");
         assert!(!output_path.exists());
     }
+    let output = Command::new(env!("CARGO_BIN_EXE_rtjam-regression-runner"))
+        .arg("audio-probe")
+        .arg(case)
+        .arg(&output_path)
+        .arg("missing-manifest")
+        .arg("missing-artifact")
+        .arg("sequence")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["scope"], "synthetic_audio_probe");
+    assert_eq!(result["result"]["outcome"]["code"], "blocked");
+    assert!(!output_path.exists());
+}
+
+#[test]
+fn audio_probe_rejects_unknown_phase_before_allocation() {
+    let output = Command::new(env!("CARGO_BIN_EXE_rtjam-regression-runner"))
+        .args([
+            "audio-probe",
+            "missing-case",
+            "unused-output",
+            "missing-manifest",
+            "missing-artifact",
+            "unknown",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unknown audio phase"));
 }

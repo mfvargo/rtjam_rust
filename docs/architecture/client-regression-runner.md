@@ -98,6 +98,85 @@ Hold-only cases do not assert usable audio; streaming cases add specific
 UDP and playback assertions. These local peers do not establish live service
 interoperability, full-system behavior or long-duration stability.
 
+## Functional reference suite
+
+The [suite tool](../../tools/client-regression/suite/suite.py) runs the five
+streaming and status examples below against a selected artifact. Its
+[reference definition](../../tools/client-regression/suite/reference.json)
+pins the case-template hashes, reference client and manifest hashes, and
+Docker image ID. The image recipes are retained in the tree, but their mutable
+base and packages do not promise a bit-reproducible image; preserve the pinned
+image separately. The existing reference artifact bundle is Git-ignored and
+also needs separate preservation. A verified export of the pinned image is
+cached locally at
+[`artifacts/rtjam-functional-image-e287ae72e31e.tar`](../../tools/client-regression/artifacts/rtjam-functional-image-e287ae72e31e.tar),
+with archive SHA-256 recorded in the reference definition. This ignored
+cache is not a backup or a guarantee the image is available elsewhere.
+
+Run on the Docker host with Python 3.11 or newer, using absolute paths and an
+empty or previously initialized private run root owned by the invoking user:
+
+```sh
+sudo -A python3 tools/client-regression/suite/suite.py run \
+  --root /path/to/private-runs --runner /path/to/rtjam-regression-runner \
+  --manifest /path/to/manifest.json --artifact /path/to/rtjam_sound \
+  --image e287ae72e31e18929bcfebd6863b8073c3a3f451468ef51df1c5633ad1e088ed \
+  --repetitions 3
+sudo -A python3 tools/client-regression/suite/suite.py prune \
+  --root /path/to/private-runs
+```
+
+By default all five cases run three times, serially, without retrying failures.
+Repeat `--case <case-id>` to select a subset. The tool refuses changed case
+templates, a different image, or a reference artifact/manifest that differs
+from the pinned identities. For either artifact role, it binds only the
+manifest digest, role, image, attempt and HTTP `gitHash` identity from the
+manifest's `artifact.version_output`; the remaining stimuli and expectations
+come from the frozen JSON templates, not from the candidate. A candidate
+manifest must declare `artifact_role: candidate`, `artifact.path`,
+`artifact.sha256` and its single-line `artifact.version_output`.
+
+The tool checks the terminal journal and independently verifies passing raw
+evidence before writing a compact success record under `summaries/`, including
+identities, terminal result, criteria and measured observations. It then
+removes the completed success's raw working directory. Failures with confirmed
+cleanup retain the input, manifest, runner logs, supervisor output, worker
+evidence, verifier and suite result under `failures/<case>/<attempt>/`.
+Unconfirmed cleanup or a missing terminal record stops the suite and leaves
+the attempt under `active/` for inspection and recovery; later suite runs
+refuse to start until unfinished attempts are addressed. The root lock
+excludes concurrent suite and prune operations; `prune` explicitly removes all
+but the newest three completed failures per case and never scans `active/`.
+After confirming host recovery, preserve and manually move an unfinished
+attempt out of `active/`; the tool does not automatically discard it.
+No automatic pruning occurs. Place run roots under the ignored
+`tools/client-regression/runs/` or another private cache, not in Git.
+
+The copied [independent verifier](../../tools/client-regression/suite/verify.py)
+can also inspect a retained passing worker output with the runner, artifact,
+manifest and image hashes supplied explicitly; its CLI documents the
+required arguments. It checks retained hashes, commands, status and
+case-specific UDP/PCM criteria, not arbitrary future case types.
+
+On `genie1`, three serial attempts of each frozen reference case passed, with
+independent verification and confirmed cleanup. A distinct existing
+candidate binary with embedded version
+`ebbde4a2e659cd2f824e968c08dcf6f6beda505a` and SHA-256
+`5fad1ac8d94e5c82772531134fdd2e7cedd09faf2cee0cf141b55a81874f62c2`
+passed each case once using the same templates and candidate-specific
+identity binding; its build provenance was not independently established.
+A deliberately incorrect candidate identity produced a retained
+`behavior_mismatch` with the unexpected raw HTTP request and verified
+cleanup. The ignored
+[`runs/step5-genie1/`](../../tools/client-regression/runs/step5-genie1/)
+contains compact summaries and this negative-control failure. These
+single-host repetitions do not prove stability, Pi behavior or a release gate.
+One additional reference-stream smoke test passed after the unfinished-attempt
+guard was added.
+The pinned image is `linux/amd64`; a Pi run needs an explicitly established
+platform-specific image and reference definition rather than silently
+substituting a different image.
+
 ## Commands and execution modes
 
 For the Docker path, use

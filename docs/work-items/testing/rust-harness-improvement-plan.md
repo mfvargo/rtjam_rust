@@ -355,6 +355,39 @@ summary. Do not add product instrumentation merely to make the harness work.
 **Purpose:** turn the demonstrated slice into a useful harness for refactoring
 and feature work, without pretending it is already a release gate.
 
+**Status: complete for the five demonstrated functional cases.** The
+[suite tool](../../../tools/client-regression/suite/suite.py) pins the
+[reference definition](../../../tools/client-regression/suite/reference.json)
+and case-template digests, binds only manifest/image/attempt and HTTP version
+identity, and independently verifies passing evidence. It writes compact
+success summaries and retains failure evidence in a private ignored root.
+Explicit pruning retains the newest three completed failures per case;
+active or uncertain attempts are never pruned. Offline tests cover identity
+binding, changed pins, locking, bounded pruning, symlinks, incomplete cleanup,
+summary and failure retention.
+
+On `genie1`, all five unchanged-reference cases passed three consecutive
+attempts each without retries. A distinct candidate executable with embedded
+version `ebbde4a2e659cd2f824e968c08dcf6f6beda505a` passed all five once with
+the same frozen behavior; its executable SHA-256 is
+`5fad1ac8d94e5c82772531134fdd2e7cedd09faf2cee0cf141b55a81874f62c2`,
+and its build provenance is unverified. A deliberate wrong artifact identity
+produced a retained HTTP behavior mismatch, raw request and verified cleanup.
+An independently rehashed silent-playback corruption was rejected by the
+PCM oracle; runner negative controls also reject corrupted packet, channel,
+mute and status observations. All host runs had verified cleanup.
+
+The ignored `runs/step5-genie1/` holds 20 suite pass summaries, an additional
+final reference-stream smoke-test summary and the intentional failure. The
+main archive retained in the session workspace is
+`files/client-step5/results.tar` (SHA-256
+`db8ef3d9ae8b6b902e07cf7d3b51d90d25dfb7dd6e68a697fa102a7768210961`).
+The pinned image export is in the ignored artifact cache, with its archive
+digest in the reference definition; the recipes remain non-reproducible
+because their base and packages are mutable. These few shared-host runs are
+not proof of stability or release readiness; a dedicated Pi pass remains
+Step 6.
+
 Freeze the unchanged reference artifact and case expectations. Resolve
 artifact-specific identity fields separately from behavior that must remain
 identical. Run enough clean reference repetitions to identify unstable cases,

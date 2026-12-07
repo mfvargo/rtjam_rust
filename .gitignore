@@ -3,6 +3,7 @@ target/
 /tmp
 Cargo.lock
 tools/client-regression/artifacts/
+tools/client-regression/runs/
 .cargo/
 settings.json
 soundin.cfg

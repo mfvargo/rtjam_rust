@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "client_git_version": "d8c81d1d99d1fbc640a17083be01d3a322ea5757",
+  "client_sha256": "42881cee8e7f6ee8905cb1dff991c7aae62af6750622b882102446e3f3f14d7b",
+  "manifest_sha256": "1f86dac708deb62264c04d327629a0efef00ae00100e448dbedbdc1bd44a0145",
+  "image_sha256": "e287ae72e31e18929bcfebd6863b8073c3a3f451468ef51df1c5633ad1e088ed",
+  "image_platform": "linux/amd64",
+  "image_archive": "../artifacts/rtjam-functional-image-e287ae72e31e.tar",
+  "image_archive_sha256": "830ae8883b354e3df4847d4770ad3ebf3a7c87bbe9ea78721d38a65c5a04c77b",
+  "case_sha256": {
+    "client-stream": "225b69912a93c5f8bf1cab230568d7ecf551b5795735e092d9595d9752acced4",
+    "client-stream-right-mute": "306aa1e241d6f73c0306c2076e26c1e048ed5cb4988b751cd496f004e901ce6d",
+    "client-stream-unmute": "2bd9448e4a6435b272acc8f686d40e940ef3059b539ab5e2667c45ddd1b216f1",
+    "client-metronome-status": "c6ce15373e78fd50a82d6f221f272741f09b67f778d16594c887473f89c2fcc1",
+    "client-stream-interruption": "4be4674764e4cca29fc179af3ed223224a7a71ae3510f2d1910ddd8c2ddad2ef"
+  },
+  "image_recipes": [
+    "../alsa/probe/Dockerfile",
+    "../runner/Dockerfile.network-probe"
+  ],
+  "image_provenance": "Local image ID on genie1; mutable base and packages mean the recipes do not guarantee a reproducible rebuild."
+}
